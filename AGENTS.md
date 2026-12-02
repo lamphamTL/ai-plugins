@@ -123,6 +123,11 @@ Elements to keep aligned:
 
 Data is synthetic and ranges may stay as-is unless the real-app ranges shift dramatically.
 
+## Pull requests
+
+- Always open PRs against `develop`: `gh pr create --base develop`. `main` is the default branch, so omitting `--base` targets it by mistake.
+- `main` only receives release PRs from `develop`. Every push to `main` runs `release.yml` and republishes the GitHub Release.
+
 ## Agent skills
 
 ### Issue tracker
