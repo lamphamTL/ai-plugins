@@ -122,3 +122,17 @@ Elements to keep aligned:
 - Colour palette + glass background + corner radius.
 
 Data is synthetic and ranges may stay as-is unless the real-app ranges shift dramatically.
+
+## Agent skills
+
+### Issue tracker
+
+Issues are tracked in GitHub Issues on `lamphamTL/ai-plugins` (via `gh`). See `docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+Default five-role vocabulary: `needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`. See `docs/agents/triage-labels.md`.
+
+### Domain docs
+
+Single-context: `GLOSSARY.md` + `docs/adr/` at the repo root. See `docs/agents/domain.md`.
