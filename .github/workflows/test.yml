@@ -16,3 +16,14 @@ jobs:
       - name: Run Python unit tests
         working-directory: plugin/hooks
         run: python -m unittest discover -s tests -v
+
+  build-app:
+    if: github.event_name == 'pull_request'
+    runs-on: macos-latest        # Apple Silicon, matches the Release build
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build .app
+        working-directory: token-usage-app
+        env:
+          ARCH: arm64
+        run: ./build.sh
