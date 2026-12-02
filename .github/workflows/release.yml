@@ -10,16 +10,13 @@ permissions:
 
 jobs:
   build-app:
-    runs-on: macos-14            # Apple Silicon, has Xcode + swiftc
-    strategy:
-      matrix:
-        arch: [arm64, x86_64]
+    runs-on: macos-latest        # Apple Silicon, has Xcode + swiftc; tracks new macOS to surface build breaks early
     steps:
       - uses: actions/checkout@v4
       - name: Build .app
         working-directory: token-usage-app
         env:
-          ARCH: ${{ matrix.arch }}
+          ARCH: arm64
         run: ./build.sh
       - name: Package DMG
         working-directory: token-usage-app
@@ -33,10 +30,10 @@ jobs:
             -volname "Token Usage" \
             -srcfolder "$STAGE" \
             -ov -format UDZO \
-            "TokenUsageApp-${VERSION}-${{ matrix.arch }}.dmg"
+            "TokenUsageApp-${VERSION}-arm64.dmg"
       - uses: actions/upload-artifact@v4
         with:
-          name: dmg-${{ matrix.arch }}
+          name: dmg-arm64
           path: token-usage-app/*.dmg
 
   release:

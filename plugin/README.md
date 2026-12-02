@@ -36,16 +36,7 @@ Each `hooks.json` sets `INTENT_HOST=claude` or `INTENT_HOST=codex` on the script
 Claude → appends incremental JSONL entry to `~/.claude/token-usage/usage.jsonl`.
 Codex → appends to `~/.codex/token-usage/usage.jsonl`. `tokens.input` is fresh non-cached input only; cached input is stored separately as `tokens.cache_read`.
 
-Claude cost rates (`claude-sonnet-4-6`):
-
-| Token type | Rate per million |
-|---|---|
-| Input | $3.00 |
-| Output | $15.00 |
-| Cache write | $3.75 |
-| Cache read | $0.30 |
-
-Codex rates per model: see `hooks/hosts/codex/model_pricing.py`.
+Rates per model: see `hooks/hosts/claude/model_pricing.py` (USD/million) and `hooks/hosts/codex/model_pricing.py` (credits/million).
 
 ### 2. Live Statusline
 
