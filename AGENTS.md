@@ -26,7 +26,7 @@ Written by `plugin/hooks/scripts/track-tokens.py` (host package `plugin/hooks/ho
 
 - `project` is the **basename** of `cwd`, with worktree paths (`/.claude/worktrees/<name>`) resolved to the parent project name.
 - Values are **incremental deltas** per Stop event, not cumulative session totals.
-- Cost rates: input $3/M, output $15/M, cache_write $3.75/M, cache_read $0.30/M (claude-sonnet-4-6).
+- Cost rates per model (USD/million): see `plugin/hooks/hosts/claude/model_pricing.py`.
 
 ### Codex
 
