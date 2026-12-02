@@ -134,3 +134,4 @@ struct TokenUsageApp: App {
         Settings { EmptyView() }
     }
 }
+let __ciRedProof: Int = "not an int"
