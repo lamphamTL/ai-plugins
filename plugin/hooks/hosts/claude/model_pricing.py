@@ -1,3 +1,4 @@
+from datetime import date
 from pathlib import Path
 
 NOTIFICATION_TITLE = "Claude Code"
@@ -6,6 +7,16 @@ USAGE_JSONL = USAGE_DIR / "usage.jsonl"
 STATE_JSON = USAGE_DIR / "state.json"
 COMPACTION_DIR = Path.home() / ".claude/compaction"
 
+# Sonnet 5 introductory pricing ($2/$10) applies through 2026-08-31,
+# standard pricing ($3/$15) from 2026-09-01.
+# TODO(2026-09): intro period over — drop this condition and inline the
+# standard rate ({"ri": 3, "ro": 15, "rw_5m": 3.75, "rw_1h": 6, "rc": 0.30})
+# directly into RATES["claude-sonnet-5"].
+_SONNET_5 = (
+    {"ri": 2, "ro": 10, "rw_5m": 2.50, "rw_1h": 4, "rc": 0.20}
+    if date.today() <= date(2026, 8, 31)
+    else {"ri": 3, "ro": 15, "rw_5m": 3.75, "rw_1h": 6, "rc": 0.30}
+)
 # USD per million tokens. rw_5m = 5m-cache write rate (1.25x base input);
 # rw_1h = 1h-cache write rate (2x base input). Cache reads are 0.1x base input,
 # except Fable/Mythos 5.1+ (0.025x) and Opus/Sonnet 5.5 (0.05x).
