@@ -1,0 +1,17 @@
+name: enforce-release-source
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, reopened, synchronize, edited]
+jobs:
+  check-source-branch:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Only develop can merge into main
+        env:
+          HEAD_REF: ${{ github.head_ref }}
+        run: |
+          if [ "$HEAD_REF" != "develop" ]; then
+            echo "::error::PRs into main must come from develop (got '$HEAD_REF')"
+            exit 1
+          fi

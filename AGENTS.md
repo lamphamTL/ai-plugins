@@ -26,7 +26,7 @@ Written by `plugin/hooks/scripts/track-tokens.py` (host package `plugin/hooks/ho
 
 - `project` is the **basename** of `cwd`, with worktree paths (`/.claude/worktrees/<name>`) resolved to the parent project name.
 - Values are **incremental deltas** per Stop event, not cumulative session totals.
-- Cost rates: input $3/M, output $15/M, cache_write $3.75/M, cache_read $0.30/M (claude-sonnet-4-6).
+- Cost rates per model (USD/million): see `plugin/hooks/hosts/claude/model_pricing.py`.
 
 ### Codex
 
@@ -122,3 +122,22 @@ Elements to keep aligned:
 - Colour palette + glass background + corner radius.
 
 Data is synthetic and ranges may stay as-is unless the real-app ranges shift dramatically.
+
+## Pull requests
+
+- Always open PRs against `develop`: `gh pr create --base develop`. `main` is the default branch, so omitting `--base` targets it by mistake.
+- `main` only receives release PRs from `develop`. Every push to `main` runs `release.yml` and republishes the GitHub Release.
+
+## Agent skills
+
+### Issue tracker
+
+Issues are tracked in GitHub Issues on `lamphamTL/ai-plugins` (via `gh`). See `docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+Default five-role vocabulary: `needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`. See `docs/agents/triage-labels.md`.
+
+### Domain docs
+
+Single-context: `GLOSSARY.md` + `docs/adr/` at the repo root. See `docs/agents/domain.md`.
