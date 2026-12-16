@@ -26,7 +26,8 @@ Written by `plugin/hooks/scripts/track-tokens.py` (host package `plugin/hooks/ho
 
 - `project` is the **basename** of `cwd`, with worktree paths (`/.claude/worktrees/<name>`) resolved to the parent project name.
 - Values are **incremental deltas** per Stop event, not cumulative session totals.
-- Cost rates per model (USD/million): see `plugin/hooks/hosts/claude/model_pricing.py`.
+- Usage is counted once per API message, deduplicated on `message.id` + `requestId`. Claude Code repeats the same usage on every content-block line of a transcript. Rebuild older inflated logs with `plugin/hooks/scripts/rebuild-claude-usage.py [--dry-run]`.
+- Cost rates per model (USD/million): see `plugin/hooks/hosts/claude/model_pricing.py`. Enterprise usage is billed at these standard API rates.
 
 ### Codex
 

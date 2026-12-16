@@ -85,12 +85,36 @@ def _resolve_subagent_transcript_with_retry(transcript: str, agent_id: str):
     return None
 
 
-def _read_transcript_totals(transcript: str):
-    """Read cumulative token totals and model name from a Claude transcript."""
-    total_input = total_output = total_cache_write_5m = total_cache_write_1h = total_cache_read = 0
+def _usage_tokens(usage: dict) -> dict:
+    """Normalize one API usage block into the token fields we bill."""
+    cc = usage.get("cache_creation") or {}
+    if cc:
+        write_5m = cc.get("ephemeral_5m_input_tokens", 0)
+        write_1h = cc.get("ephemeral_1h_input_tokens", 0)
+    else:
+        # Legacy transcript without per-TTL breakdown — treat as 5m
+        write_5m = usage.get("cache_creation_input_tokens", 0)
+        write_1h = 0
+    return {
+        "input":          usage.get("input_tokens", 0),
+        "output":         usage.get("output_tokens", 0),
+        "cache_write_5m": write_5m,
+        "cache_write_1h": write_1h,
+        "cache_read":     usage.get("cache_read_input_tokens", 0),
+    }
+
+
+def read_transcript_messages(transcript: str):
+    """Return ({key: {"ts", "tokens"}}, last model) with one entry per API message.
+
+    Claude Code writes one transcript line per content block (thinking, text,
+    tool_use) and every line repeats the same message usage, so lines are
+    deduplicated on (message.id, requestId). Lines without an id count once each.
+    """
+    messages = {}
     transcript_model = None
     with open(transcript, encoding="utf-8") as f:
-        for line in f:
+        for i, line in enumerate(f):
             try:
                 d = json.loads(line)
                 msg = d.get("message") or {}
@@ -99,19 +123,23 @@ def _read_transcript_totals(transcript: str):
                 usage = msg.get("usage")
                 if not usage:
                     continue
-                total_input  += usage.get("input_tokens", 0)
-                total_output += usage.get("output_tokens", 0)
-                total_cache_read += usage.get("cache_read_input_tokens", 0)
-                cc = usage.get("cache_creation") or {}
-                if cc:
-                    total_cache_write_5m += cc.get("ephemeral_5m_input_tokens", 0)
-                    total_cache_write_1h += cc.get("ephemeral_1h_input_tokens", 0)
-                else:
-                    # Legacy transcript without per-TTL breakdown — treat as 5m
-                    total_cache_write_5m += usage.get("cache_creation_input_tokens", 0)
+                key = (msg.get("id"), d.get("requestId")) if msg.get("id") else ("line", i)
+                ts = messages.get(key, {}).get("ts") or d.get("timestamp")
+                messages[key] = {"ts": ts, "tokens": _usage_tokens(usage)}
             except Exception:
                 pass
-    return total_input, total_output, total_cache_write_5m, total_cache_write_1h, total_cache_read, transcript_model
+    return messages, transcript_model
+
+
+def _read_transcript_totals(transcript: str):
+    """Read cumulative token totals and model name from a Claude transcript."""
+    messages, transcript_model = read_transcript_messages(transcript)
+    totals = dict.fromkeys(("input", "output", "cache_write_5m", "cache_write_1h", "cache_read"), 0)
+    for m in messages.values():
+        for k, v in m["tokens"].items():
+            totals[k] += v
+    return (totals["input"], totals["output"], totals["cache_write_5m"],
+            totals["cache_write_1h"], totals["cache_read"], transcript_model)
 
 
 def _compute_deltas(totals, prev: dict):
@@ -141,6 +169,19 @@ def _read_transcript_totals_with_retry(transcript: str, prev: dict):
         if attempt < len(RETRY_DELAYS):
             time.sleep(RETRY_DELAYS[attempt])
     return None
+
+
+def _state_entry(totals) -> dict:
+    """Cumulative totals persisted per session; `dedup` marks per-message counting."""
+    total_input, total_output, total_cache_write_5m, total_cache_write_1h, total_cache_read, _ = totals
+    return {
+        "input":          total_input,
+        "output":         total_output,
+        "cache_write_5m": total_cache_write_5m,
+        "cache_write_1h": total_cache_write_1h,
+        "cache_read":     total_cache_read,
+        "dedup":          1,
+    }
 
 
 def prepare_data_source(stdin_data: dict):
@@ -177,20 +218,22 @@ def prepare_data_source(stdin_data: dict):
         except Exception:
             pass
 
+    if prev and not prev.get("dedup"):
+        # State written before per-message dedup holds inflated totals; a delta
+        # against it would go negative. Re-baseline and skip this one Stop.
+        if transcript and Path(transcript).exists():
+            state[state_key] = _state_entry(_read_transcript_totals(transcript))
+            STATE_JSON.write_text(json.dumps(state))
+        return None
+
     read_result = _read_transcript_totals_with_retry(transcript, prev)
     if read_result is None:
         return None
 
     totals, deltas = read_result
-    total_input, total_output, total_cache_write_5m, total_cache_write_1h, total_cache_read, transcript_model = totals
+    transcript_model = totals[5]
 
-    state[state_key] = {
-        "input":          total_input,
-        "output":         total_output,
-        "cache_write_5m": total_cache_write_5m,
-        "cache_write_1h": total_cache_write_1h,
-        "cache_read":     total_cache_read,
-    }
+    state[state_key] = _state_entry(totals)
     STATE_JSON.write_text(json.dumps(state))
 
     return {
