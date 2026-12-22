@@ -107,15 +107,27 @@ Credit rates per model (credits / 1M tokens, source: Codex rate card):
 
 | Model | Input | Output | Cached input |
 |-------|------:|-------:|-------------:|
-| gpt-5.6-sol | 125 | 750 | 12.50 |
-| gpt-5.6-terra | 62.50 | 375 | 6.25 |
-| gpt-5.6-luna | 25 | 150 | 2.50 |
-| gpt-5.5 | 125 | 750 | 12.50 |
-| gpt-5.5-cyber | 500 | 3000 | 50 |
-| gpt-5.4 | 62.50 | 375 | 6.25 |
+| gpt-6.3-astra | 200 | 1000 | 10 |
+| gpt-6.2-astra | 200 | 1000 | 10 |
+| gpt-6.2-sol | 50 | 250 | 2.5 |
+| gpt-6.2-cyber | 1000 | 5000 | 50 |
+| gpt-6.1-sol | 50 | 250 | 2.5 |
+| gpt-6.1-terra | 25 | 125 | 1.25 |
+| gpt-6-astra | 250 | 1250 | 25 |
+| gpt-6-sol | 50 | 250 | 5 |
+| gpt-6-luna | 2.5 | 12.5 | 0.25 |
+| gpt-6-cyber | 500 | 2500 | 50 |
+| gpt-5.6-sol | 125 | 750 | 12.5 |
+| gpt-5.6-terra | 50 | 300 | 5 |
+| gpt-5.6-luna | 5 | 30 | 0.5 |
+| gpt-5.6-cyber | 312.5 | 1875 | 31.25 |
+| gpt-5.5 | 125 | 750 | 12.5 |
+| gpt-5.5-cyber | 312.5 | 1875 | 31.25 |
+| gpt-5.4 | 62.5 | 375 | 6.25 |
 | gpt-5.4-mini | 18.75 | 113 | 1.875 |
 | gpt-5.3-codex | 43.75 | 350 | 4.375 |
 | gpt-5.2 | 43.75 | 350 | 4.375 |
+| codex-auto-review | 43.75 | 350 | 4.375 |
 
 > **Note:** The $0.04/credit rate assumes a specific plan configuration. If your subscription or weekly limit differs, the actual cost per credit will vary.
 
