@@ -95,7 +95,7 @@ struct BarChartView: View {
         return Self.palette[abs(base.hashValue) % Self.palette.count]
     }
 
-    @State private var selectedBucket: Date? = nil
+    @ViewState private var selectedBucket: Date? = nil
 
     private var barDuration: TimeInterval {
         switch kind {

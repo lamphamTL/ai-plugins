@@ -47,24 +47,24 @@ private struct RootSizeModifier: ViewModifier {
 struct ContentView: View {
     @EnvironmentObject var store: UsageStore
     @Environment(\.displayMode) private var displayMode
-    @State private var selectedKind: TimeRangeKind = .day
-    @State private var scrollDate: Date = Self.initialScrollDate(for: .day)
-    @State private var selectedProject: String? = nil
-    @State private var selectedSource: String? = nil
-    @State private var selectedModel: String? = nil
-    @State private var selectedAgentScope: AgentScope = .all
-    @State private var chartMode: ChartMode = .cost
-    @State private var isHovering = false
-    @State private var barCount: Int = 7
-    @State private var chartData: ChartData = .empty
-    @State private var pendingBarCount: Int? = nil
-    @State private var resizeWorkItem: DispatchWorkItem? = nil
-    @State private var didFirstRender = false
-    @State private var isConfirmingCodexCycleEnd = false
-    @State private var codexCycleEndWriteError: String?
-    @State private var isShowingCodexCycleEndWriteError = false
-    @State private var codexCycleEndUndoError: String?
-    @State private var isShowingCodexCycleEndUndoError = false
+    @ViewState private var selectedKind: TimeRangeKind = .day
+    @ViewState private var scrollDate: Date = Self.initialScrollDate(for: .day)
+    @ViewState private var selectedProject: String? = nil
+    @ViewState private var selectedSource: String? = nil
+    @ViewState private var selectedModel: String? = nil
+    @ViewState private var selectedAgentScope: AgentScope = .all
+    @ViewState private var chartMode: ChartMode = .cost
+    @ViewState private var isHovering = false
+    @ViewState private var barCount: Int = 7
+    @ViewState private var chartData: ChartData = .empty
+    @ViewState private var pendingBarCount: Int? = nil
+    @ViewState private var resizeWorkItem: DispatchWorkItem? = nil
+    @ViewState private var didFirstRender = false
+    @ViewState private var isConfirmingCodexCycleEnd = false
+    @ViewState private var codexCycleEndWriteError: String?
+    @ViewState private var isShowingCodexCycleEndWriteError = false
+    @ViewState private var codexCycleEndUndoError: String?
+    @ViewState private var isShowingCodexCycleEndUndoError = false
 
     private let sources = [("All", String?.none), ("Claude", "claude"), ("Codex", "codex")]
 
