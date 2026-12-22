@@ -8,14 +8,12 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from hosts.claude import prepare_data_source as claude
-from hosts.claude import rebuild_usage
 
 
 def _usage_line(input_tokens=1, output_tokens=2, cache_read=0, cache_5m=0, cache_1h=0,
-                msg_id=None, request_id=None, ts=None):
+                msg_id=None, request_id=None):
     return json.dumps({
         "requestId": request_id,
-        "timestamp": ts,
         "message": {
             "id": msg_id,
             "model": "claude-sonnet-4-6",
@@ -171,33 +169,6 @@ class ClaudePrepareDataSourceRaceTests(unittest.TestCase):
             f.write(_usage_line(input_tokens=2, output_tokens=3, msg_id="msg_2", request_id="req_2"))
         result = claude.prepare_data_source(self._stdin(transcript=transcript))
         self.assertEqual((result["deltas"]["input"], result["deltas"]["output"]), (2, 3))
-
-
-class ClaudeRebuildUsageTests(unittest.TestCase):
-    def test_splits_deduplicated_messages_across_stop_entries(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            transcript = Path(tmp) / "s1.jsonl"
-            m1 = _usage_line(input_tokens=1, output_tokens=1000, msg_id="m1", request_id="r1",
-                             ts="2026-12-01T10:00:00.500Z")
-            m2 = _usage_line(input_tokens=1, output_tokens=2000, msg_id="m2", request_id="r2",
-                             ts="2026-12-01T10:05:00.000Z")
-            late = _usage_line(output_tokens=9, msg_id="m3", request_id="r3", ts="2026-12-01T11:00:00.000Z")
-            transcript.write_text(m1 * 3 + m2 * 2 + late, encoding="utf-8")
-
-            def entry(ts):
-                return {"ts": ts, "session_id": "s1", "agent_id": None, "model": "claude-sonnet-4-6",
-                        "tokens": {}, "cost_usd": 1.0}
-            entries = [entry("2026-12-01T10:00:00Z"), entry("2026-12-01T10:05:01Z"),
-                       {**entry("2026-12-01T10:06:00Z"), "session_id": "gone"}]
-
-            summary = rebuild_usage.rebuild(
-                entries, find=lambda sid, _aid: transcript if sid == "s1" else None)
-
-        self.assertEqual(entries[0]["tokens"]["output"], 1000)
-        self.assertEqual(entries[1]["tokens"]["output"], 2000)
-        self.assertAlmostEqual(entries[0]["cost_usd"], (1 * 3 + 1000 * 15) / 1_000_000)
-        self.assertEqual(entries[2]["cost_usd"], 1.0)
-        self.assertEqual((summary["rebuilt"], summary["kept"]), (2, 1))
 
 
 if __name__ == "__main__":

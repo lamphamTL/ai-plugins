@@ -104,12 +104,12 @@ def _usage_tokens(usage: dict) -> dict:
     }
 
 
-def read_transcript_messages(transcript: str):
-    """Return ({key: {"ts", "tokens"}}, last model) with one entry per API message.
+def _read_transcript_totals(transcript: str):
+    """Read cumulative token totals and model name from a Claude transcript.
 
     Claude Code writes one transcript line per content block (thinking, text,
-    tool_use) and every line repeats the same message usage, so lines are
-    deduplicated on (message.id, requestId). Lines without an id count once each.
+    tool_use) and every line repeats the same message usage, so usage is counted
+    once per (message.id, requestId). Lines without an id count once each.
     """
     messages = {}
     transcript_model = None
@@ -124,19 +124,12 @@ def read_transcript_messages(transcript: str):
                 if not usage:
                     continue
                 key = (msg.get("id"), d.get("requestId")) if msg.get("id") else ("line", i)
-                ts = messages.get(key, {}).get("ts") or d.get("timestamp")
-                messages[key] = {"ts": ts, "tokens": _usage_tokens(usage)}
+                messages[key] = _usage_tokens(usage)
             except Exception:
                 pass
-    return messages, transcript_model
-
-
-def _read_transcript_totals(transcript: str):
-    """Read cumulative token totals and model name from a Claude transcript."""
-    messages, transcript_model = read_transcript_messages(transcript)
     totals = dict.fromkeys(("input", "output", "cache_write_5m", "cache_write_1h", "cache_read"), 0)
-    for m in messages.values():
-        for k, v in m["tokens"].items():
+    for tokens in messages.values():
+        for k, v in tokens.items():
             totals[k] += v
     return (totals["input"], totals["output"], totals["cache_write_5m"],
             totals["cache_write_1h"], totals["cache_read"], transcript_model)
