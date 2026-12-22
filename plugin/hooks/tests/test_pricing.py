@@ -34,6 +34,11 @@ class ClaudeComputeSpendTests(unittest.TestCase):
         self.assertEqual(claude_spend("claude-opus-5-5", deltas)["cost_usd"], 24)
         self.assertEqual(claude_spend("claude-opus-5", deltas)["cost_usd"], 30)
 
+    def test_5_6_models_priced_like_5_5(self):
+        deltas = _claude_deltas(input=M, output=M, cache_write_5m=M, cache_write_1h=M, cache_read=M)
+        self.assertEqual(claude_spend("claude-opus-5-6", deltas), claude_spend("claude-opus-5-5", deltas))
+        self.assertEqual(claude_spend("claude-sonnet-5-6", deltas), claude_spend("claude-sonnet-5-5", deltas))
+
     def test_dated_id_resolves_to_family(self):
         deltas = _claude_deltas(input=M, output=M)
         self.assertEqual(claude_spend("claude-haiku-4-5-20251001", deltas)["cost_usd"], 6)

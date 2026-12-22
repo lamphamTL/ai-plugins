@@ -9,11 +9,13 @@ from hosts.codex.compute_spend import compute_spend
 
 CREDIT_TO_USD = 0.04
 EXPECTED_RATES = {
-    "gpt-5.6-sol":   {"ri": 100.0, "ro": 500.0,  "rc": 10.0},
+    "gpt-6.3-astra": {"ri": 200.0, "ro": 1000.0, "rc": 10.0},
+    "gpt-5.6-sol":   {"ri": 125.0, "ro": 750.0,  "rc": 12.5},
     "gpt-5.6-terra": {"ri": 50.0,  "ro": 300.0,  "rc": 5.0},
     "gpt-5.6-luna":  {"ri": 5.0,   "ro": 30.0,   "rc": 0.5},
     "gpt-5.5":       {"ri": 125.0, "ro": 750.0,  "rc": 12.50},
-    "gpt-5.5-cyber": {"ri": 500.0, "ro": 3000.0, "rc": 50.0},
+    "gpt-5.5-cyber": {"ri": 312.5, "ro": 1875.0, "rc": 31.25},
+    "gpt-5.6-cyber": {"ri": 312.5, "ro": 1875.0, "rc": 31.25},
     "gpt-5.4":       {"ri": 62.50, "ro": 375.0,  "rc": 6.25},
     "gpt-5.4-mini":  {"ri": 18.75, "ro": 113.0,  "rc": 1.875},
     "gpt-5.3-codex": {"ri": 43.75, "ro": 350.0,  "rc": 4.375},
