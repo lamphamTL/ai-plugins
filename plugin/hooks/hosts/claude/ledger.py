@@ -23,7 +23,8 @@ from .model_pricing import COMPACTION_DIR, STATE_JSON, USAGE_DIR, USAGE_JSONL
 STATE_VERSION = 2
 SESSIONS_DIR = USAGE_DIR / "sessions"
 LOCK_FILE = USAGE_DIR / "state.lock"
-LAST_TURN_JSON = USAGE_DIR / "last-turn.json"
+PROJECTS_DIR = Path.home() / ".claude" / "projects"
+PRUNE_AFTER = 7 * 86400  # seconds
 TOKEN_FIELDS = ("input", "output", "cache_write_5m", "cache_write_1h", "cache_read")
 # Claude Code can fire Stop before the final message reaches the transcript.
 RETRY_DELAYS = (0.1, 0.15, 0.2, 0.25)
@@ -191,7 +192,7 @@ def _load_state() -> dict:
     # Kept under "legacy" and migrated session by session as hooks see them.
     legacy = raw if isinstance(raw, dict) else {}
     return {"version": STATE_VERSION, "sessions": {}, "legacy": legacy,
-            "last_sweep": _now_iso()}
+            "last_sweep": time.time()}
 
 
 def _save_state(state: dict) -> None:
@@ -244,6 +245,12 @@ def _scan(stdin_data):
     return files, {agent_id: read_messages(p, agent_id) for agent_id, p in files.items()}
 
 
+def _drop_before(messages_by_file: dict, until: float) -> dict:
+    """Messages after `until`; ones without a usable time count as recorded."""
+    return {a: [m for m in msgs if (_parse_ts(m.ts) or 0.0) > until]
+            for a, msgs in messages_by_file.items()}
+
+
 def _has_unseen(messages_by_file, agent_id, seen) -> bool:
     return any(m.key not in seen for m in messages_by_file.get(agent_id, []))
 
@@ -255,12 +262,17 @@ def _hook_agent(stdin_data):
 
 
 def record_hook(stdin_data: dict) -> dict:
-    """Record every unseen message in the hook's session. Returns a summary."""
+    """Record every unseen message in the hook's session. Returns a summary.
+
+    `SessionStart` also sweeps other sessions' transcripts changed since the
+    last sweep (leftovers written after their last hook) and prunes stale
+    per-session files and state.
+    """
     session_id = stdin_data.get("session_id") or "unknown"
     project = _derive_project(stdin_data.get("cwd") or "")
-    hook_agent = _hook_agent(stdin_data)
+    event = stdin_data.get("hook_event_name")
 
-    if stdin_data.get("hook_event_name") in (None, "Stop", "Interrupt"):
+    if event in (None, "Stop", "Interrupt"):
         cw_usage = (stdin_data.get("context_window") or {}).get("current_usage") or {}
         _record_compaction(session_id, cw_usage.get("input_tokens", 0)
                            + cw_usage.get("cache_read_input_tokens", 0)
@@ -268,81 +280,215 @@ def record_hook(stdin_data: dict) -> dict:
 
     with _locked():
         state = _load_state()
-        sess = state["sessions"].get(session_id)
-        files, messages_by_file = _scan(stdin_data)
-        if sess is None:
-            sess = _new_session()
-            _migrate_legacy(state, session_id, messages_by_file, sess)
-        seen = set(sess["seen"])
-
-        # The hook's own transcript may not be flushed yet; wait briefly for it.
-        for delay in RETRY_DELAYS:
-            if _has_unseen(messages_by_file, hook_agent, seen):
-                break
-            time.sleep(delay)
-            files, messages_by_file = _scan(stdin_data)
-
-        new = [m for msgs in messages_by_file.values() for m in msgs if m.key not in seen]
-        metas = {a: _read_meta(p) for a, p in files.items() if a is not None}
-        prior_main_cache = sess["main_spend"] > 0
-
-        entries = []
-        for group in _group(new):
-            last = max(group, key=lambda x: x.ts)
-            tokens = {k: sum(m.tokens[k] for m in group) for k in TOKEN_FIELDS}
-            for m in sorted(group, key=lambda x: x.ts):
-                _apply(sess, m)
-                seen.add(m.key)
-            agent_id = last.agent_id
-            agent_type = None
-            if agent_id:
-                agent_type = metas.get(agent_id, {}).get("agentType") or (
-                    stdin_data.get("agent_type") if agent_id == stdin_data.get("agent_id") else None)
-                sess["agents"][agent_id]["agent_type"] = agent_type
-            entries.append({
-                "ts":         _format_ts(last.ts),
-                "session_id": session_id,
-                "model":      last.model,
-                "project":    project,
-                "tokens":     tokens,
-                "cost_usd":   round(sum(m.cost for m in group), 6),
-                "isSubAgent": bool(agent_id),
-                "agent_id":   agent_id,
-                "agent_type": agent_type,
-                "prompt_id":  last.prompt_id,
-                **_totals(sess),
-            })
-
-        if not seen:
-            return {"entries": [], "cache_hit_pct": None, "project": project}
-
-        sess["seen"] = sorted(seen)
-        sess["project"] = project
-        for agent_id, agent in sess["agents"].items():
-            meta = metas.get(agent_id, {})
-            agent["description"] = meta.get("description", agent.get("description"))
-            agent["agent_type"] = meta.get("agentType") or agent.get("agent_type")
-            finished = (bool(meta.get("finished") or meta.get("stoppedByUser"))
-                        or agent_id == hook_agent or agent.get("status") == "finished")
-            agent["status"] = "finished" if finished else "running"
-        state["sessions"][session_id] = sess
-
-        if entries:
-            with open(USAGE_JSONL, "a", encoding="utf-8") as f:
-                for entry in entries:
-                    f.write(json.dumps(entry) + "\n")
+        # Nothing is pending at session start, so don't wait for a flush.
+        entries, main_new, prior_main_cache = _record_session(
+            state, stdin_data, project, wait=event != "SessionStart")
+        if event == "SessionStart":
+            entries += _sweep(state, skip=session_id)
         _save_state(state)
-        _write_session_file(session_id, sess)
-
-        main_new = [m for m in new if m.agent_id is None]
-        if main_new:
-            _write_last_turn(session_id, main_new, sess)
 
     return {
         "entries": entries,
         "cache_hit_pct": _cache_hit_pct(main_new, prior_main_cache),
         "project": project,
     }
+
+
+def _record_session(state: dict, stdin_data: dict, project: str, wait: bool):
+    """Record one session's unseen messages. Caller holds the lock and saves state."""
+    session_id = stdin_data.get("session_id") or "unknown"
+    hook_agent = _hook_agent(stdin_data)
+    sess = state["sessions"].get(session_id)
+    files, messages_by_file = _scan(stdin_data)
+    if sess is None:
+        sess = _new_session()
+        _migrate_legacy(state, session_id, messages_by_file, sess)
+    seen = set(sess["seen"])
+    until = _parse_ts(sess.get("seen_until"))
+    if until is not None:
+        # Pruned session: everything up to `seen_until` was already recorded.
+        messages_by_file = _drop_before(messages_by_file, until)
+
+    # The hook's own transcript may not be flushed yet; wait briefly for it.
+    for delay in RETRY_DELAYS if wait else ():
+        if _has_unseen(messages_by_file, hook_agent, seen):
+            break
+        time.sleep(delay)
+        files, messages_by_file = _scan(stdin_data)
+        if until is not None:
+            messages_by_file = _drop_before(messages_by_file, until)
+
+    new = [m for msgs in messages_by_file.values() for m in msgs if m.key not in seen]
+    metas = {a: _read_meta(p) for a, p in files.items() if a is not None}
+    prior_main_cache = sess["main_spend"] > 0
+
+    entries = []
+    for group in _group(new):
+        last = max(group, key=lambda x: x.ts)
+        tokens = {k: sum(m.tokens[k] for m in group) for k in TOKEN_FIELDS}
+        for m in sorted(group, key=lambda x: x.ts):
+            _apply(sess, m)
+            seen.add(m.key)
+        agent_id = last.agent_id
+        agent_type = None
+        if agent_id:
+            agent_type = metas.get(agent_id, {}).get("agentType") or (
+                stdin_data.get("agent_type") if agent_id == stdin_data.get("agent_id") else None)
+            sess["agents"][agent_id]["agent_type"] = agent_type
+        entries.append({
+            "ts":         _format_ts(last.ts),
+            "session_id": session_id,
+            "model":      last.model,
+            "project":    project,
+            "tokens":     tokens,
+            "cost_usd":   round(sum(m.cost for m in group), 6),
+            "isSubAgent": bool(agent_id),
+            "agent_id":   agent_id,
+            "agent_type": agent_type,
+            "prompt_id":  last.prompt_id,
+            **_totals(sess),
+        })
+
+    if not seen and until is None:
+        return [], [], prior_main_cache
+
+    sess["seen"] = sorted(seen)
+    sess["project"] = project
+    if stdin_data.get("transcript_path"):
+        sess["transcript"] = stdin_data["transcript_path"]
+    for agent_id, agent in sess["agents"].items():
+        meta = metas.get(agent_id, {})
+        agent["description"] = meta.get("description", agent.get("description"))
+        agent["agent_type"] = meta.get("agentType") or agent.get("agent_type")
+        finished = (bool(meta.get("finished") or meta.get("stoppedByUser"))
+                    or agent_id == hook_agent or agent.get("status") == "finished")
+        agent["status"] = "finished" if finished else "running"
+    state["sessions"][session_id] = sess
+
+    if entries:
+        with open(USAGE_JSONL, "a", encoding="utf-8") as f:
+            for entry in entries:
+                f.write(json.dumps(entry) + "\n")
+    _write_session_file(session_id, sess)
+
+    main_new = [m for m in new if m.agent_id is None]
+    return entries, main_new, prior_main_cache
+
+
+# --- sweep -------------------------------------------------------------------
+
+def _transcripts_mtime(main: Path) -> float:
+    """Latest change to a session's main or sub-agent transcripts (0 if none exist)."""
+    paths = [main]
+    sub_dir = main.with_suffix("") / "subagents"
+    if sub_dir.is_dir():
+        paths += list(sub_dir.rglob("agent-*.jsonl"))
+    mtimes = []
+    for p in paths:
+        try:
+            mtimes.append(p.stat().st_mtime)
+        except OSError:
+            pass
+    return max(mtimes, default=0.0)
+
+
+def _transcript_cwd(path: Path) -> str:
+    try:
+        with path.open(encoding="utf-8") as f:
+            for line in f:
+                try:
+                    d = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(d, dict) and d.get("cwd"):
+                    return d["cwd"]
+    except OSError:
+        pass
+    return ""
+
+
+def _sweep(state: dict, skip: str) -> list:
+    """Record unseen messages from other sessions changed since the last sweep."""
+    started = time.time()
+    since = _sweep_epoch(state.get("last_sweep"), started)
+    entries = []
+    for main in sorted(PROJECTS_DIR.glob("*/*.jsonl")):
+        session_id = main.stem
+        if session_id == skip or _transcripts_mtime(main) < since:
+            continue
+        sess = state["sessions"].get(session_id) or {}
+        project = sess.get("project") or _derive_project(_transcript_cwd(main))
+        payload = {"session_id": session_id, "transcript_path": str(main)}
+        entries += _record_session(state, payload, project, wait=False)[0]
+    # Files changed during this sweep are rescanned next time; dedup makes that safe.
+    state["last_sweep"] = started
+    _prune_session_files(started - PRUNE_AFTER)
+    _prune_state(state, started - PRUNE_AFTER)
+    return entries
+
+
+def _find_transcript(session_id: str, sess: dict):
+    path = sess.get("transcript")
+    if path and Path(path).exists():
+        return Path(path)
+    return next(iter(sorted(PROJECTS_DIR.glob(f"*/{session_id}.jsonl"))), None)
+
+
+def _prune_state(state: dict, cutoff: float) -> None:
+    """Keep state from growing with every session ever seen.
+
+    A session whose transcripts haven't changed since `cutoff` swaps its
+    `seen` keys for `seen_until`, the latest recorded message time. Transcripts
+    are append-only, so if the session is resumed every message up to that time
+    is already recorded; its running totals are kept so the resumed session
+    continues them. A session whose main transcript is gone (Claude Code
+    deletes old transcripts) can't be resumed and is dropped entirely.
+    """
+    for session_id, sess in list(state["sessions"].items()):
+        main = _find_transcript(session_id, sess)
+        if main is None:
+            del state["sessions"][session_id]
+            continue
+        sess["transcript"] = str(main)
+        if not sess["seen"] or _transcripts_mtime(main) >= cutoff:
+            continue
+        seen = set(sess["seen"])
+        _, messages_by_file = _scan({"session_id": session_id, "transcript_path": str(main)})
+        times = [_parse_ts(m.ts) for msgs in messages_by_file.values() for m in msgs
+                 if m.key in seen]
+        until = max([t for t in times if t is not None] + [_parse_ts(sess.get("seen_until"))
+                                                          or 0.0])
+        sess["seen_until"] = datetime.fromtimestamp(until, timezone.utc).isoformat()
+        sess["seen"] = []
+
+
+def _parse_ts(ts):
+    if not ts:
+        return None
+    try:
+        return datetime.fromisoformat(ts.replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return None
+
+
+def _prune_session_files(cutoff: float) -> None:
+    for path in SESSIONS_DIR.glob("*.json"):
+        try:
+            if path.stat().st_mtime < cutoff:
+                path.unlink()
+        except OSError:
+            pass
+
+
+def _sweep_epoch(value, default: float) -> float:
+    if isinstance(value, (int, float)):
+        return float(value)
+    if isinstance(value, str):
+        try:
+            return datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp()
+        except ValueError:
+            pass
+    return default
 
 
 def _write_session_file(session_id: str, sess: dict) -> None:
@@ -368,16 +514,6 @@ def _write_session_file(session_id: str, sess: dict) -> None:
         ],
     }
     write_json_atomic(SESSIONS_DIR / f"{session_id}.json", doc)
-
-
-def _write_last_turn(session_id: str, main_new, sess: dict) -> None:
-    """Legacy status line source; replaced by the session file."""
-    tokens = {k: sum(m.tokens[k] for m in main_new) for k in TOKEN_FIELDS}
-    LAST_TURN_JSON.write_text(json.dumps({
-        "session_id": session_id,
-        **tokens,
-        "cost_usd":   round(sess["prompt_spend"], 6),
-    }))
 
 
 def _cache_hit_pct(main_new, prior_cache: bool):

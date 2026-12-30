@@ -9,6 +9,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -229,13 +230,6 @@ class PromptTests(LedgerHarness):
         self.assertEqual(s["agent_count"], 0)
         self.assertEqual(s["agents"], [])
 
-    def test_last_turn_file_still_written_for_the_status_line(self):
-        self.append(self.main, user_line("p1"), assistant_line("msg-1", output_tokens=1000))
-        self.run_hook(self.payload())
-        last_turn = json.loads((self.usage_dir / "last-turn.json").read_text())
-        self.assertEqual(last_turn["session_id"], SESSION)
-        self.assertEqual(last_turn["cost_usd"], 0.015)
-
 
 class SubAgentTests(LedgerHarness):
     def test_stop_also_records_sub_agent_messages_so_far(self):
@@ -393,6 +387,107 @@ class OldStateMigrationTests(LedgerHarness):
         self.assertEqual(other_entry["session_id"], "sess-2")
         self.assertEqual(other_entry["tokens"]["output"], 1000)
         self.assertEqual(other_entry["session_spend"], 0.03)
+
+
+class SessionStartSweepTests(LedgerHarness):
+    def other_payload(self, session_id="sess-new", event="SessionStart"):
+        path = self.project_dir / f"{session_id}.jsonl"
+        return {**self.payload(event), "session_id": session_id, "transcript_path": str(path)}
+
+    def test_usage_written_after_last_hook_is_recorded_on_next_session_start(self):
+        self.append(self.main, user_line("p1"), assistant_line("msg-1", output_tokens=1000))
+        self.run_hook(self.payload())
+        # Written after the session's last hook; nothing fires for it.
+        self.append(self.main, assistant_line("msg-2", ts="2026-12-30T10:01:00.000Z",
+                                              output_tokens=2000))
+
+        self.run_hook(self.other_payload())
+
+        first, leftover = self.entries()
+        self.assertEqual(leftover["session_id"], SESSION)
+        self.assertEqual(leftover["project"], "myproj")
+        self.assertEqual(leftover["tokens"]["output"], 2000)
+        self.assertEqual(leftover["session_spend"], 0.045)
+        self.assertEqual(self.session_file()["session_spend"], 0.045)
+
+    def test_transcripts_not_changed_since_last_sweep_are_not_rescanned(self):
+        self.run_hook(self.other_payload("sess-a"))  # first sweep sets the baseline
+        stale = self.project_dir / "sess-stale.jsonl"
+        self.append(stale, user_line("q1"), assistant_line("s-1", output_tokens=1000))
+        hour_ago = time.time() - 3600
+        os.utime(stale, (hour_ago, hour_ago))
+        fresh = self.project_dir / "sess-fresh.jsonl"
+        self.append(fresh, user_line("q1", ts="2026-12-30T12:00:00.000Z"),
+                    assistant_line("f-1", ts="2026-12-30T12:00:05.000Z", output_tokens=1000))
+
+        self.run_hook(self.other_payload("sess-b"))
+
+        self.assertEqual([e["session_id"] for e in self.entries()], ["sess-fresh"])
+
+    def test_session_files_older_than_7_days_are_deleted_and_newer_kept(self):
+        sessions = self.usage_dir / "sessions"
+        sessions.mkdir(parents=True)
+        old, recent = sessions / "old.json", sessions / "recent.json"
+        for path, age_days in ((old, 7.1), (recent, 6.9)):
+            path.write_text("{}")
+            t = time.time() - age_days * 86400
+            os.utime(path, (t, t))
+
+        self.run_hook(self.other_payload())
+
+        self.assertFalse(old.exists())
+        self.assertTrue(recent.exists())
+
+    def age(self, path, days):
+        t = time.time() - days * 86400
+        os.utime(path, (t, t))
+
+    def state_text(self):
+        return (self.usage_dir / "state.json").read_text()
+
+    def test_idle_session_state_is_pruned_and_a_later_resume_is_not_double_counted(self):
+        self.write_meta("ag1")
+        self.append(self.main, user_line("p1"), assistant_line("msg-1", output_tokens=1000))
+        self.append(self.agent_path("ag1"), user_line("p1"),
+                    assistant_line("sub-1", output_tokens=1000))
+        self.run_hook(self.payload())
+        self.age(self.main, 8)
+        self.age(self.agent_path("ag1"), 8)
+
+        self.run_hook(self.other_payload())
+        self.assertNotIn("msg-1", self.state_text())
+        self.assertNotIn("sub-1", self.state_text())
+
+        # The session is resumed: Claude Code appends to the same transcript.
+        self.append(self.main, user_line("p2", ts="2026-12-30T11:00:00.000Z"),
+                    assistant_line("msg-2", ts="2026-12-30T11:00:05.000Z", output_tokens=2000))
+        self.run_hook(self.payload())
+
+        entries = [e for e in self.entries() if e["session_id"] == SESSION]
+        self.assertEqual(sum(e["tokens"]["output"] for e in entries), 4000)
+        self.assertEqual(entries[-1]["tokens"]["output"], 2000)
+        self.assertEqual(entries[-1]["session_spend"], 0.06)
+        self.assertEqual(entries[-1]["agents_spend"], 0.015)
+
+    def test_recently_active_session_state_is_kept(self):
+        self.append(self.main, user_line("p1"), assistant_line("msg-1", output_tokens=1000))
+        self.run_hook(self.payload())
+        self.age(self.main, 6)
+        self.run_hook(self.other_payload())
+        self.assertIn("msg-1", self.state_text())
+
+    def test_state_of_sessions_whose_transcripts_are_gone_is_dropped(self):
+        self.append(self.main, user_line("p1"), assistant_line("msg-1", output_tokens=1000))
+        self.run_hook(self.payload())
+        self.main.unlink()  # Claude Code deletes old transcripts (cleanupPeriodDays)
+        self.run_hook(self.other_payload())
+        self.assertNotIn(SESSION, self.state_text())
+
+    def test_session_start_hook_is_registered(self):
+        config = json.loads((TRACKER.parents[1] / "claude.json").read_text())
+        commands = [h["command"] for group in config["hooks"]["SessionStart"]
+                    for h in group["hooks"]]
+        self.assertTrue(any("track-tokens.py" in c for c in commands))
 
 
 class ParallelHookTests(LedgerHarness):
