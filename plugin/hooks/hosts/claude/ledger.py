@@ -6,14 +6,17 @@ every sub-agent) and records each API message not seen before, keyed on
 exclusive lock on the state file, so parallel hooks can't double-count.
 See docs/adr/adr-spend-recording.md.
 """
-import fcntl
 import json
-import os
 import time
-from contextlib import contextmanager
-from datetime import datetime, timezone
 from pathlib import Path
 
+from ..ledger_common import apply as _apply
+from ..ledger_common import format_ts as _format_ts
+from ..ledger_common import group as _group
+from ..ledger_common import locked
+from ..ledger_common import now_iso as _now_iso
+from ..ledger_common import totals as _totals
+from ..ledger_common import write_json_atomic
 from .compute_spend import compute_spend
 from .model_pricing import COMPACTION_DIR, STATE_JSON, USAGE_DIR, USAGE_JSONL
 
@@ -173,19 +176,8 @@ def _read_meta(transcript: Path) -> dict:
 
 # --- state -------------------------------------------------------------------
 
-@contextmanager
 def _locked():
-    USAGE_DIR.mkdir(parents=True, exist_ok=True)
-    with open(LOCK_FILE, "a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        try:
-            yield
-        finally:
-            fcntl.flock(lock, fcntl.LOCK_UN)
-
-
-def _now_iso():
-    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return locked(LOCK_FILE)
 
 
 def _load_state() -> dict:
@@ -203,9 +195,7 @@ def _load_state() -> dict:
 
 
 def _save_state(state: dict) -> None:
-    tmp = STATE_JSON.with_name(f"{STATE_JSON.name}.{os.getpid()}.tmp")
-    tmp.write_text(json.dumps(state))
-    os.replace(tmp, STATE_JSON)
+    write_json_atomic(STATE_JSON, state)
 
 
 def _new_session() -> dict:
@@ -247,46 +237,7 @@ def _migrate_legacy(state: dict, session_id: str, messages_by_file: dict, sess: 
         del legacy[k]
 
 
-def _apply(sess: dict, m: Message) -> None:
-    """Add one message to the session's running totals."""
-    cost = m.cost
-    if m.agent_id is None:
-        sess["main_spend"] += cost
-        if m.prompt_id != sess["prompt_id"]:
-            sess["prompt_id"], sess["prompt_spend"] = m.prompt_id, 0.0
-        sess["prompt_spend"] += cost
-        return
-    agent = sess["agents"].setdefault(m.agent_id, {"spend": 0.0})
-    agent["spend"] += cost
-    agent["model"] = m.model
-
-
-def _totals(sess: dict) -> dict:
-    agents_spend = sum(a["spend"] for a in sess["agents"].values())
-    return {
-        "session_spend": round(sess["main_spend"] + agents_spend, 6),
-        "agents_spend":  round(agents_spend, 6),
-        "agent_count":   sum(1 for a in sess["agents"].values() if a["spend"] > 0),
-    }
-
-
 # --- recording ---------------------------------------------------------------
-
-def _group(messages):
-    """One group per (agent, model, UTC day), ordered by last message time."""
-    groups = {}
-    for m in messages:
-        groups.setdefault((m.agent_id, m.model, m.ts[:10]), []).append(m)
-    return sorted(groups.values(), key=lambda g: max(x.ts for x in g))
-
-
-def _format_ts(ts: str) -> str:
-    try:
-        dt = datetime.fromisoformat(ts.replace("Z", "+00:00"))
-        return dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    except ValueError:
-        return _now_iso()
-
 
 def _scan(stdin_data):
     files = session_transcripts(stdin_data)
@@ -416,10 +367,7 @@ def _write_session_file(session_id: str, sess: dict) -> None:
             for agent_id, a in sess["agents"].items() if a["spend"] > 0
         ],
     }
-    path = SESSIONS_DIR / f"{session_id}.json"
-    tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
-    tmp.write_text(json.dumps(doc))
-    os.replace(tmp, path)
+    write_json_atomic(SESSIONS_DIR / f"{session_id}.json", doc)
 
 
 def _write_last_turn(session_id: str, main_new, sess: dict) -> None:

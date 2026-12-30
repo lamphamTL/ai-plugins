@@ -47,33 +47,7 @@ def _notify_low_cache_hit(hit, project):
 
 stdin_data = json.loads(sys.stdin.read())
 
-if host == "claude":
-    # Per-message ledger: records every unseen API message in the session.
-    from hosts.claude.ledger import record_hook
-    summary = record_hook(stdin_data)
-    _notify_low_cache_hit(summary["cache_hit_pct"], summary["project"])
-    sys.exit(0)
-
-
-def _load(name):
-    return getattr(importlib.import_module(f"{cfg['module']}.{name}"), name)
-
-prepare_data_source = _load("prepare_data_source")
-compute_spend       = _load("compute_spend")
-build_entry         = _load("build_entry")
-post_persist        = _load("post_persist")
-cache_hit_pct       = _load("cache_hit_pct")
-
-result = prepare_data_source(stdin_data)
-if result is None:
-    sys.exit(0)
-
-spend = compute_spend(result["model"], result["deltas"])
-entry = build_entry(result, spend)
-
-with open(cfg["usage_jsonl"], "a", encoding="utf-8") as f:
-    f.write(json.dumps(entry) + "\n")
-
-post_persist(entry, result)
-
-_notify_low_cache_hit(cache_hit_pct(result), result["project"])
+# Per-message ledger: records every unseen API message in the session.
+record_hook = importlib.import_module(f"{cfg['module']}.ledger").record_hook
+summary = record_hook(stdin_data)
+_notify_low_cache_hit(summary["cache_hit_pct"], summary["project"])

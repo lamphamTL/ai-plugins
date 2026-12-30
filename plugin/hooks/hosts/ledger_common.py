@@ -1,0 +1,75 @@
+"""Host-neutral pieces of the per-message spend ledger.
+
+Both hosts record each API message once, under an exclusive lock, and keep
+per-session running totals. A message only needs `agent_id` (None for the
+main thread), `model`, `ts`, `prompt_id` and `cost`.
+See docs/adr/adr-spend-recording.md.
+"""
+import fcntl
+import json
+import os
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from pathlib import Path
+
+
+@contextmanager
+def locked(lock_file: Path):
+    """Hold an exclusive lock for a whole read-record-write cycle."""
+    lock_file.parent.mkdir(parents=True, exist_ok=True)
+    with open(lock_file, "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(lock, fcntl.LOCK_UN)
+
+
+def now_iso() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def format_ts(ts: str) -> str:
+    """Normalise a transcript timestamp to whole-second UTC."""
+    try:
+        dt = datetime.fromisoformat(ts.replace("Z", "+00:00"))
+        return dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    except ValueError:
+        return now_iso()
+
+
+def write_json_atomic(path: Path, doc) -> None:
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    tmp.write_text(json.dumps(doc))
+    os.replace(tmp, path)
+
+
+def apply(sess: dict, m) -> None:
+    """Add one message to the session's running totals."""
+    cost = m.cost
+    if m.agent_id is None:
+        sess["main_spend"] += cost
+        if m.prompt_id != sess["prompt_id"]:
+            sess["prompt_id"], sess["prompt_spend"] = m.prompt_id, 0.0
+        sess["prompt_spend"] += cost
+        return
+    agent = sess["agents"].setdefault(m.agent_id, {"spend": 0.0})
+    agent["spend"] += cost
+    agent["model"] = m.model
+
+
+def totals(sess: dict) -> dict:
+    agents_spend = sum(a["spend"] for a in sess["agents"].values())
+    return {
+        "session_spend": round(sess["main_spend"] + agents_spend, 6),
+        "agents_spend":  round(agents_spend, 6),
+        "agent_count":   sum(1 for a in sess["agents"].values() if a["spend"] > 0),
+    }
+
+
+def group(messages):
+    """One group per (agent, model, UTC day), ordered by last message time."""
+    groups = {}
+    for m in messages:
+        groups.setdefault((m.agent_id, m.model, m.ts[:10]), []).append(m)
+    return sorted(groups.values(), key=lambda g: max(x.ts for x in g))

@@ -1,0 +1,359 @@
+"""Per-message spend ledger for Codex.
+
+Every recording hook finds all of a session's rollout files (the main thread,
+spawned sub-agents and auto-review threads, linked by the parent session id
+in their `session_meta`) and records each `token_usage_record` not seen
+before, keyed on its `response_id`. Cumulative `token_count` events are not
+used. `SessionStart` also sweeps leftovers from other sessions' rollouts
+changed since the last sweep. See docs/adr/adr-spend-recording.md.
+"""
+import json
+import os
+import time
+from datetime import datetime
+from pathlib import Path
+
+from ..ledger_common import apply, format_ts, group, locked, now_iso, totals, write_json_atomic
+from .compute_spend import compute_spend
+from .model_pricing import STATE_JSON, USAGE_DIR, USAGE_JSONL
+
+STATE_VERSION = 2
+SESSIONS_ROOT = Path.home() / ".codex/sessions"
+LOCK_FILE = USAGE_DIR / "state.lock"
+TOKEN_FIELDS = ("input", "output", "cache_read", "reasoning")
+# Codex can fire Stop before the final record reaches the rollout file.
+RETRY_DELAYS = (0.1, 0.15, 0.2, 0.25)
+AUTO_REVIEW = "auto-review"
+
+
+def _derive_project(cwd: str) -> str:
+    """Return project name from Codex cwd, ignoring system and cache paths."""
+    if not cwd:
+        return "unknown"
+    cwd = cwd.rstrip("/")
+    home = str(Path.home())
+    codex_wt = home + "/.codex/worktrees/"
+    if cwd.startswith(codex_wt):
+        parts = cwd[len(codex_wt):].split("/", 1)
+        return parts[1] if len(parts) == 2 else "unknown"
+    junk = [home + "/Library/", home + "/.codex", home + "/Documents/Codex/"]
+    if cwd == home or any(cwd.startswith(p) for p in junk):
+        return "unknown"
+    if "/worktree/" in cwd:
+        return os.path.basename(cwd[:cwd.index("/worktree/")])
+    base = os.path.basename(cwd)
+    if base.startswith("worktree_") or base.startswith("worktree-"):
+        parent = os.path.dirname(cwd)
+        return os.path.basename(parent) if parent != home else "unknown"
+    return base if base else "unknown"
+
+
+# --- rollout files -----------------------------------------------------------
+
+class Record:
+    __slots__ = ("key", "agent_id", "model", "ts", "prompt_id", "tokens", "credits", "cost")
+
+    def __init__(self, key, agent_id, model, ts, prompt_id, tokens):
+        self.key, self.agent_id, self.model = key, agent_id, model
+        self.ts, self.prompt_id, self.tokens = ts, prompt_id, tokens
+        spend = compute_spend(model, tokens)
+        self.credits, self.cost = spend["credits"], spend["cost_usd"]
+
+
+def read_meta(path: Path) -> dict:
+    """The file's own `session_meta` payload (its first line)."""
+    try:
+        with path.open(encoding="utf-8") as f:
+            d = json.loads(f.readline())
+    except (OSError, ValueError):
+        return {}
+    if isinstance(d, dict) and d.get("type") == "session_meta":
+        return d.get("payload") or {}
+    return {}
+
+
+def agent_type(meta: dict):
+    sub = (meta.get("source") or {}).get("subagent") if isinstance(meta.get("source"), dict) else None
+    if not isinstance(sub, dict):
+        return None
+    if sub.get("other") == "guardian":
+        return AUTO_REVIEW
+    spawn = sub.get("thread_spawn") or {}
+    return (spawn.get("agent_role") or spawn.get("agent_nickname") or meta.get("agent_nickname")
+            or spawn.get("agent_path") or meta.get("agent_path"))
+
+
+def read_records(path: Path, session_id: str):
+    """Token usage records in file order, priced, tagged with their thread."""
+    file_thread = read_meta(path).get("id")
+    records, turn_models, last_model = [], {}, None
+    try:
+        f = path.open(encoding="utf-8")
+    except OSError:
+        return records
+    with f:
+        for line in f:
+            try:
+                d = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(d, dict):
+                continue
+            p = d.get("payload") or {}
+            if d.get("type") == "turn_context":
+                if p.get("model"):
+                    turn_models[p.get("turn_id")] = last_model = p["model"]
+                continue
+            if d.get("type") != "token_usage_record" or not p.get("response_id"):
+                continue
+            u = p.get("usage") or {}
+            cached = u.get("cached_input_tokens", 0)
+            tokens = {
+                "input":      u.get("input_tokens", 0) - cached,
+                "output":     u.get("output_tokens", 0),
+                "cache_read": cached,
+                "reasoning":  u.get("reasoning_output_tokens", 0),
+            }
+            if not any(tokens.values()):
+                continue
+            # Early records carry no model; the turn's context names it.
+            model = p.get("model") or turn_models.get(p.get("turn_id")) or last_model or "unknown"
+            thread = p.get("thread_id") or file_thread
+            records.append(Record(
+                p["response_id"], None if thread == session_id else thread, model,
+                d.get("timestamp") or "", p.get("root_turn_id") or p.get("turn_id"), tokens,
+            ))
+    return records
+
+
+def _day_key(path: Path):
+    try:
+        rel = path.parent.relative_to(SESSIONS_ROOT)
+    except ValueError:
+        return None
+    return "/".join(rel.parts) if len(rel.parts) == 3 else None
+
+
+def _rollouts():
+    return SESSIONS_ROOT.glob("*/*/*/rollout-*.jsonl")
+
+
+def _find_main(session_id: str):
+    return next(iter(SESSIONS_ROOT.glob(f"*/*/*/rollout-*{session_id}.jsonl")), None)
+
+
+def session_files(session_id: str, main):
+    """Every rollout file of the session: main thread first, then linked threads."""
+    files = [main] if main else []
+    since = _day_key(main) if main else None
+    for p in sorted(_rollouts()):
+        if p == main:
+            continue
+        day = _day_key(p)
+        if since and day and day < since:
+            continue  # threads never start before their session
+        if read_meta(p).get("session_id") == session_id:
+            files.append(p)
+    return files
+
+
+def resolve_session(stdin_data: dict):
+    """(session id, main rollout path) for a hook payload."""
+    session_id = stdin_data.get("session_id") or "unknown"
+    for key in ("transcript_path", "agent_transcript_path"):
+        path = stdin_data.get(key)
+        if path and Path(path).exists():
+            meta = read_meta(Path(path))
+            if meta.get("session_id"):
+                session_id = meta["session_id"]
+            if meta.get("id") == session_id:
+                return session_id, Path(path)
+            break
+    return session_id, _find_main(session_id)
+
+
+# --- state -------------------------------------------------------------------
+
+def _load_state() -> dict:
+    try:
+        raw = json.loads(STATE_JSON.read_text())
+    except (OSError, ValueError):
+        raw = None
+    if isinstance(raw, dict) and raw.get("version") == STATE_VERSION:
+        return raw
+    # Old format: {session_id: cumulative main-thread token_count totals}.
+    # Kept under "legacy" and migrated session by session as hooks see them.
+    legacy = raw if isinstance(raw, dict) else {}
+    return {"version": STATE_VERSION, "sessions": {}, "legacy": legacy, "last_sweep": now_iso()}
+
+
+def _new_session() -> dict:
+    return {"seen": [], "main_spend": 0.0, "agents": {}, "prompt_id": None,
+            "prompt_spend": 0.0, "project": None}
+
+
+def _migrate_legacy(state: dict, session_id: str, main_records, sess: dict) -> None:
+    """Mark the main-thread records the old tracker already counted as seen.
+
+    The old tracker stored the main rollout's cumulative totals. Rollouts are
+    append-only, so the counted records are the longest prefix whose input +
+    output fits within those totals. Sub-agent and auto-review threads were
+    never recorded.
+    """
+    totals_ = (state.get("legacy") or {}).pop(session_id, None)
+    if not isinstance(totals_, dict):
+        return
+    budget, used = totals_.get("input", 0) + totals_.get("output", 0), 0
+    seen = set(sess["seen"])
+    for r in main_records:
+        if r.agent_id is not None:
+            continue
+        used += r.tokens["input"] + r.tokens["cache_read"] + r.tokens["output"]
+        if used > budget:
+            break
+        seen.add(r.key)
+        apply(sess, r)
+    sess["seen"] = sorted(seen)
+
+
+# --- recording ---------------------------------------------------------------
+
+def _scan(session_id, files):
+    return {p: read_records(p, session_id) for p in files}
+
+
+def _record_session(state, session_id, main, project, wait_for=None, hook_agent=(None, None)):
+    """Record the session's unseen records. Returns (entries, main_new, prior_main)."""
+    files = session_files(session_id, main)
+    by_file = _scan(session_id, files)
+    sess = state["sessions"].get(session_id)
+    if sess is None:
+        sess = _new_session()
+        if main:
+            _migrate_legacy(state, session_id, by_file.get(main, []), sess)
+    seen = set(sess["seen"])
+
+    if wait_for is not None:
+        for delay in RETRY_DELAYS:
+            if any(r.key not in seen for r in by_file.get(wait_for, [])):
+                break
+            time.sleep(delay)
+            files = session_files(session_id, main)
+            by_file = _scan(session_id, files)
+
+    types = {}
+    for p in files:
+        meta = read_meta(p)
+        if meta.get("id") and meta.get("id") != session_id:
+            types[meta["id"]] = agent_type(meta)
+
+    new, keys = [], set()
+    for records in by_file.values():
+        for r in records:
+            if r.key not in seen and r.key not in keys:
+                keys.add(r.key)
+                new.append(r)
+    prior_main = sess["main_spend"] > 0
+
+    entries = []
+    for g in group(new):
+        last = max(g, key=lambda x: x.ts)
+        for r in sorted(g, key=lambda x: x.ts):
+            apply(sess, r)
+            seen.add(r.key)
+        agent_id = last.agent_id
+        a_type = None
+        if agent_id:
+            a_type = types.get(agent_id) or (hook_agent[1] if agent_id == hook_agent[0] else None)
+            sess["agents"][agent_id]["agent_type"] = a_type
+        entries.append({
+            "ts":         format_ts(last.ts),
+            "session_id": session_id,
+            "model":      last.model,
+            "project":    project,
+            "tokens":     {k: sum(r.tokens[k] for r in g) for k in TOKEN_FIELDS},
+            "credits":    round(sum(r.credits for r in g), 6),
+            "cost_usd":   round(sum(r.cost for r in g), 6),
+            "isSubAgent": bool(agent_id),
+            "agent_id":   agent_id,
+            "agent_type": a_type,
+            "prompt_id":  last.prompt_id,
+            **totals(sess),
+        })
+
+    if seen:
+        sess["seen"] = sorted(seen)
+        sess["project"] = project
+        state["sessions"][session_id] = sess
+    return entries, [r for r in new if r.agent_id is None], prior_main
+
+
+def _sweep(state, skip_session):
+    """Record leftovers in rollouts changed since the last sweep."""
+    started = now_iso()
+    try:
+        since = datetime.fromisoformat(state.get("last_sweep", started).replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        since = 0
+    mains = {}
+    for p in _rollouts():
+        try:
+            if p.stat().st_mtime < since:
+                continue
+        except OSError:
+            continue
+        meta = read_meta(p)
+        sid = meta.get("session_id")
+        if sid and sid != skip_session:
+            if meta.get("id") == sid or sid not in mains:
+                mains[sid] = (p if meta.get("id") == sid else None, meta.get("cwd"))
+    entries = []
+    for sid, (main, cwd) in sorted(mains.items()):
+        main = main or _find_main(sid)
+        if main and not cwd:
+            cwd = read_meta(main).get("cwd")
+        entries += _record_session(state, sid, main, _derive_project(cwd or ""))[0]
+    state["last_sweep"] = started
+    return entries
+
+
+def record_hook(stdin_data: dict) -> dict:
+    """Record every unseen record in the hook's session. Returns a summary."""
+    event = stdin_data.get("hook_event_name")
+    session_id, main = resolve_session(stdin_data)
+    project = _derive_project(stdin_data.get("cwd") or os.environ.get("PWD") or "")
+
+    wait_for = None
+    if event == "SubagentStop" and stdin_data.get("agent_transcript_path"):
+        wait_for = Path(stdin_data["agent_transcript_path"])
+    elif event != "SessionStart":
+        wait_for = main
+
+    with locked(LOCK_FILE):
+        state = _load_state()
+        entries, main_new, prior_main = _record_session(
+            state, session_id, main, project, wait_for,
+            (stdin_data.get("agent_id"), stdin_data.get("agent_type")))
+        if event == "SessionStart":
+            entries += _sweep(state, session_id)
+        if entries:
+            with open(USAGE_JSONL, "a", encoding="utf-8") as f:
+                for entry in entries:
+                    f.write(json.dumps(entry) + "\n")
+        write_json_atomic(STATE_JSON, state)
+
+    return {
+        "entries": entries,
+        "cache_hit_pct": _cache_hit_pct(main_new, prior_main),
+        "project": project,
+    }
+
+
+def _cache_hit_pct(main_new, prior_cache: bool):
+    if not main_new or not prior_cache:
+        return None
+    cache_read = sum(r.tokens["cache_read"] for r in main_new)
+    total_in = sum(r.tokens["input"] + r.tokens["cache_read"] for r in main_new)
+    if total_in < 1000:
+        return None
+    return int(cache_read * 100 / total_in)

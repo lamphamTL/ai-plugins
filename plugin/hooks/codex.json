@@ -21,6 +21,39 @@
           }
         ]
       }
+    ],
+    "SubagentStop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${PLUGIN_ROOT}/hooks/scripts/track-tokens.py\" codex",
+            "statusMessage": "Tracking tokens"
+          }
+        ]
+      }
+    ],
+    "Interrupt": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${PLUGIN_ROOT}/hooks/scripts/track-tokens.py\" codex",
+            "statusMessage": "Tracking tokens"
+          }
+        ]
+      }
+    ],
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${PLUGIN_ROOT}/hooks/scripts/track-tokens.py\" codex",
+            "statusMessage": "Tracking tokens"
+          }
+        ]
+      }
     ]
   }
 }

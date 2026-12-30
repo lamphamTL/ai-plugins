@@ -64,10 +64,10 @@ Session file:
 
 ### Codex
 
-Written by `plugin/hooks/scripts/track-tokens.py` (host package `plugin/hooks/hosts/codex/`) on every `Stop` event.
+Written by `plugin/hooks/scripts/track-tokens.py` (ledger in `plugin/hooks/hosts/codex/ledger.py`) on every `Stop`, `SubagentStop`, `Interrupt` and `SessionStart` event.
 
 **Location:** `~/.codex/token-usage/usage.jsonl`
-**State file:** `~/.codex/token-usage/state.json` (per-session cumulative totals for delta computation)
+**State file:** `~/.codex/token-usage/state.json` (per session: the responses already recorded and the running totals; locked via `state.lock`)
 
 ```json
 {
@@ -76,15 +76,29 @@ Written by `plugin/hooks/scripts/track-tokens.py` (host package `plugin/hooks/ho
   "model": "gpt-5.5",
   "project": "ai-plugins",
   "tokens": { "input": 45, "output": 1823, "cache_read": 112074, "reasoning": 342 },
-  "cost_usd": 0.062100,
-  "isSubAgent": false
+  "credits": 1.5525,
+  "cost_usd": 0.0621,
+  "isSubAgent": true,
+  "agent_id": "thread-uuid",
+  "agent_type": "auto-review",
+  "prompt_id": "turn-uuid",
+  "session_spend": 3.512,
+  "agents_spend": 1.1,
+  "agent_count": 2
 }
 ```
 
-- Token data comes from `token_count` events in the session transcript JSONL (`~/.codex/sessions/`).
+- Spend is recorded **once per response**: each `token_usage_record` in the rollout files (`~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl`), keyed on `response_id`. Cumulative `token_count` events are not used.
+- Every recording hook scans the session's main rollout plus every rollout whose `session_meta.session_id` is the session id: spawned sub-agents (`source.subagent.thread_spawn`) and auto-review threads (`source.subagent.other: "guardian"`). Entries are attributed by the record's `thread_id`; the main thread has `agent_id: null`.
+- `agent_type` is `auto-review` for auto-review threads, otherwise the sub-agent's role, nickname or path.
+- `SessionStart` also records leftovers from other sessions' rollouts changed since the last sweep (`last_sweep` in the state file).
+- Grouping, dating, `prompt_id` and running totals follow the Claude rules above. `prompt_id` is the record's `root_turn_id`, so a sub-agent's spend carries the parent prompt's id.
+- A record without a model is priced with its turn's `turn_context` model.
 - `tokens.input` is fresh non-cached input only; cached input is stored separately as `tokens.cache_read`.
 - Reasoning tokens billed at output rate.
-- Cost rates per model (USD/million): see `plugin/hooks/hosts/codex/model_pricing.py`.
+- Old-format state (per-session cumulative totals) is migrated on the session's next hook: the main-thread records those totals cover are marked seen. Sub-agent and auto-review records were never logged, so they are recorded then.
+- No Codex session file, status line or spend command.
+- Cost rates per model (credits/million, converted to USD): see `plugin/hooks/hosts/codex/model_pricing.py`.
 
 ## Token usage widget
 
