@@ -8,6 +8,7 @@ See docs/adr/adr-spend-recording.md.
 """
 import json
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 
 from ..ledger_common import apply as _apply
