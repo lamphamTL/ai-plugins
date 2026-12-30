@@ -170,3 +170,43 @@ def apply_in_order(sess: dict, messages):
         if i in last_at:
             snaps[last_at[i]] = (order[i], totals(sess))
     return [(g, *snaps[gi]) for gi, g in enumerate(groups)]
+
+
+def write_session_file(sessions_dir: Path, session_id: str, sess: dict) -> None:
+    """Mirror the session's latest totals into `<sessions_dir>/<session_id>.json`.
+
+    Both hosts write the same shape; agent rows need `agent_type`,
+    `description`, `model`, `status` and `spend`.
+    """
+    sessions_dir.mkdir(parents=True, exist_ok=True)
+    doc = {
+        "session_id":   session_id,
+        "project":      sess.get("project"),
+        "updated":      now_iso(),
+        "prompt_id":    sess["prompt_id"],
+        "prompt_spend": round(sess["prompt_spend"], 6),
+        "main_spend":   round(sess["main_spend"], 6),
+        **totals(sess),
+        "agents": [
+            {
+                "agent_id":    agent_id,
+                "agent_type":  a.get("agent_type"),
+                "description": a.get("description"),
+                "model":       a.get("model"),
+                "status":      a.get("status", "running"),
+                "spend":       round(a["spend"], 6),
+            }
+            for agent_id, a in sess["agents"].items() if a["spend"] > 0
+        ],
+    }
+    write_json_atomic(sessions_dir / f"{session_id}.json", doc)
+
+
+def prune_session_files(sessions_dir: Path, cutoff: float) -> None:
+    """Delete session files last written before `cutoff` (epoch seconds)."""
+    for path in sessions_dir.glob("*.json"):
+        try:
+            if path.stat().st_mtime < cutoff:
+                path.unlink()
+        except OSError:
+            pass

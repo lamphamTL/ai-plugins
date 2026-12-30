@@ -22,9 +22,7 @@ from ..ledger_common import count as _count
 from ..ledger_common import text as _text
 from ..ledger_common import format_ts as _format_ts
 from ..ledger_common import locked
-from ..ledger_common import now_iso as _now_iso
-from ..ledger_common import totals as _totals
-from ..ledger_common import write_json_atomic
+from ..ledger_common import prune_session_files, write_json_atomic, write_session_file
 from .compute_spend import compute_spend
 from .model_pricing import COMPACTION_DIR, STATE_JSON, USAGE_DIR, USAGE_JSONL
 
@@ -436,7 +434,7 @@ def _record_session(state: dict, stdin_data: dict, project: str, wait: bool):
     state["sessions"][session_id] = sess
 
     _commit(STATE_JSON, state, USAGE_JSONL, entries)
-    _write_session_file(session_id, sess)
+    write_session_file(SESSIONS_DIR, session_id, sess)
 
     main_new = [m for m in new if m.agent_id is None]
     return entries, main_new, prior_main_cache
@@ -489,7 +487,7 @@ def _sweep(state: dict, skip: str) -> list:
         entries += _record_session(state, payload, project, wait=False)[0]
     # Files changed during this sweep are rescanned next time; dedup makes that safe.
     state["last_sweep"] = started
-    _prune_session_files(started - PRUNE_AFTER)
+    prune_session_files(SESSIONS_DIR, started - PRUNE_AFTER)
     _prune_state(state, started - PRUNE_AFTER)
     return entries
 
@@ -521,15 +519,6 @@ def _prune_state(state: dict, cutoff: float) -> None:
     _prune_sessions(state, cutoff, locate)
 
 
-def _prune_session_files(cutoff: float) -> None:
-    for path in SESSIONS_DIR.glob("*.json"):
-        try:
-            if path.stat().st_mtime < cutoff:
-                path.unlink()
-        except OSError:
-            pass
-
-
 def _sweep_epoch(value, default: float) -> float:
     if isinstance(value, (int, float)):
         return float(value)
@@ -539,31 +528,6 @@ def _sweep_epoch(value, default: float) -> float:
         except ValueError:
             pass
     return default
-
-
-def _write_session_file(session_id: str, sess: dict) -> None:
-    SESSIONS_DIR.mkdir(parents=True, exist_ok=True)
-    doc = {
-        "session_id":   session_id,
-        "project":      sess.get("project"),
-        "updated":      _now_iso(),
-        "prompt_id":    sess["prompt_id"],
-        "prompt_spend": round(sess["prompt_spend"], 6),
-        "main_spend":   round(sess["main_spend"], 6),
-        **_totals(sess),
-        "agents": [
-            {
-                "agent_id":    agent_id,
-                "agent_type":  a.get("agent_type"),
-                "description": a.get("description"),
-                "model":       a.get("model"),
-                "status":      a.get("status", "running"),
-                "spend":       round(a["spend"], 6),
-            }
-            for agent_id, a in sess["agents"].items() if a["spend"] > 0
-        ],
-    }
-    write_json_atomic(SESSIONS_DIR / f"{session_id}.json", doc)
 
 
 def _cache_hit_pct(main_new, prior_cache: bool):

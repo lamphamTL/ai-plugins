@@ -67,6 +67,11 @@ def record_line(response_id, thread_id=SESSION, turn_id="turn-1", root_turn_id=N
     return {"timestamp": ts, "type": "token_usage_record", "payload": payload}
 
 
+def task_line(kind, turn_id="turn-a", ts="2026-12-30T10:00:40.000Z"):
+    """A turn lifecycle event: task_started, task_complete or turn_aborted."""
+    return {"timestamp": ts, "type": "event_msg", "payload": {"type": kind, "turn_id": turn_id}}
+
+
 SPAWN = {"subagent": {"thread_spawn": {"parent_thread_id": SESSION, "depth": 1,
                                        "agent_path": "/root/implement", "agent_nickname": "Gauss",
                                        "agent_role": None}}}
@@ -127,6 +132,9 @@ class CodexHarness(unittest.TestCase):
         return json.loads((self.usage_dir / "state.json").read_text())
 
     # --- readers --------------------------------------------------------
+
+    def session_file(self):
+        return json.loads((self.usage_dir / "sessions" / f"{SESSION}.json").read_text())
 
     def entries(self):
         path = self.usage_dir / "usage.jsonl"
@@ -331,6 +339,77 @@ class SubAgentTests(CodexHarness):
         self.assertEqual(self.entries(), [])
 
 
+class SessionFileTests(CodexHarness):
+    AGENT = "01a30000-0000-7000-8000-0000000000a1"
+    GUARD = "01a30000-0000-7000-8000-0000000000b1"
+
+    def spend_everywhere(self):
+        self.append(self.main, record_line("resp-main", input_tokens=1_000_000))
+        self.append(self.rollout(self.AGENT), meta_line(self.AGENT, SPAWN),
+                    turn_context_line("turn-a"), task_line("task_started"),
+                    record_line("resp-agent", thread_id=self.AGENT, turn_id="turn-a",
+                                root_turn_id="turn-1", output_tokens=100_000,
+                                ts="2026-12-30T10:00:20.000Z"))
+        self.append(self.rollout(self.GUARD), meta_line(self.GUARD, GUARDIAN),
+                    turn_context_line("turn-g", model="codex-auto-review"),
+                    task_line("task_started", "turn-g"),
+                    record_line("resp-guard", thread_id=self.GUARD, turn_id="turn-g",
+                                root_turn_id="turn-1", model="codex-auto-review",
+                                input_tokens=1_000_000, ts="2026-12-30T10:00:30.000Z"))
+
+    def test_session_file_has_the_claude_shape_after_main_sub_agent_and_auto_review_spend(self):
+        self.spend_everywhere()
+        self.run_hook(self.payload())
+
+        s = self.session_file()
+        self.assertIsInstance(s.pop("updated"), str)
+        self.assertEqual(s, {
+            "session_id": SESSION,
+            "project": "myproj",
+            "prompt_id": "turn-1",
+            "prompt_spend": 5.0,
+            "main_spend": 5.0,
+            "session_spend": 9.75,
+            "agents_spend": 4.75,
+            "agent_count": 2,
+            "agents": [
+                {"agent_id": self.AGENT, "agent_type": "Gauss", "description": "/root/implement",
+                 "model": MODEL, "status": "running", "spend": 3.0},
+                {"agent_id": self.GUARD, "agent_type": "auto-review", "description": None,
+                 "model": "codex-auto-review", "status": "running", "spend": 1.75},
+            ],
+        })
+
+    def statuses(self):
+        return {a["agent_id"]: a["status"] for a in self.session_file()["agents"]}
+
+    def test_agent_is_running_until_its_subagent_stop(self):
+        self.spend_everywhere()
+        self.run_hook(self.payload())
+        self.assertEqual(self.statuses()[self.AGENT], "running")
+
+        self.run_hook(self.subagent_payload(self.AGENT))
+        self.assertEqual(self.statuses()[self.AGENT], "finished")
+        # A later hook keeps it finished, though nothing new was recorded.
+        self.run_hook(self.payload())
+        self.assertEqual(self.statuses()[self.AGENT], "finished")
+        self.assertEqual(self.statuses()[self.GUARD], "running")
+
+    def test_agent_is_finished_once_its_rollout_shows_the_task_ended(self):
+        self.spend_everywhere()
+        self.run_hook(self.payload())
+        self.append(self.rollout(self.GUARD), task_line("task_complete", "turn-g"))
+        self.append(self.rollout(self.AGENT), task_line("turn_aborted"))
+        self.run_hook(self.payload())
+        self.assertEqual(self.statuses(), {self.AGENT: "finished", self.GUARD: "finished"})
+
+        # Auto-review threads are reused: a new task makes it running again.
+        self.append(self.rollout(self.GUARD), task_line("task_started", "turn-g2",
+                                                        ts="2026-12-30T10:01:00.000Z"))
+        self.run_hook(self.payload())
+        self.assertEqual(self.statuses()[self.GUARD], "running")
+
+
 class FailureTests(CodexHarness):
     def test_a_hook_that_fails_to_save_state_logs_nothing_so_a_retry_cannot_double_log(self):
         self.append(self.main, record_line("resp-1", input_tokens=1_000_000))
@@ -430,6 +509,19 @@ class SessionStartTests(CodexHarness):
         self.main.unlink()
         self.start_other_session()
         self.assertNotIn(SESSION, self.state()["sessions"])
+
+    def test_session_files_older_than_7_days_are_deleted_and_newer_kept(self):
+        sessions = self.usage_dir / "sessions"
+        sessions.mkdir(parents=True)
+        old, recent = sessions / "old.json", sessions / "recent.json"
+        for path, age_days in ((old, 7.1), (recent, 6.9)):
+            path.write_text("{}")
+            self.age(path, age_days)
+
+        self.start_other_session()
+
+        self.assertFalse(old.exists())
+        self.assertTrue(recent.exists())
 
     def test_session_start_sweeps_leftovers_from_other_sessions(self):
         # Establish the sweep baseline, then leave unrecorded spend in a session.

@@ -72,6 +72,7 @@ Written by `plugin/hooks/scripts/track-tokens.py` (ledger in `plugin/hooks/hosts
 
 **Location:** `~/.codex/token-usage/usage.jsonl`
 **State file:** `~/.codex/token-usage/state.json` (per session: the responses already recorded and the running totals; locked via `state.lock`)
+**Session file:** `~/.codex/token-usage/sessions/<session_id>.json` (same shape as the Claude session file, overwritten on every hook that records)
 
 ```json
 {
@@ -96,13 +97,14 @@ Written by `plugin/hooks/scripts/track-tokens.py` (ledger in `plugin/hooks/hosts
 - Every recording hook scans the session's main rollout plus every rollout whose `session_meta.session_id` is the session id: spawned sub-agents (`source.subagent.thread_spawn`) and auto-review threads (`source.subagent.other: "guardian"`). Entries are attributed by the record's `thread_id`; the main thread has `agent_id: null`.
 - `agent_type` is `auto-review` for auto-review threads, otherwise the sub-agent's role, nickname or path.
 - `SessionStart` also records leftovers from other sessions' rollouts changed since the last sweep (`last_sweep` in the state file).
-- **Pruning (same sweep):** a session whose rollouts haven't changed in 7 days has its seen response ids replaced by `seen_until`, as for Claude; a session whose main rollout no longer exists is dropped from state.
+- **Pruning (same sweep):** session files older than 7 days are deleted. A session whose rollouts haven't changed in 7 days has its seen response ids replaced by `seen_until`, as for Claude; a session whose main rollout no longer exists is dropped from state.
+- **Session file:** agent rows use the entry's `agent_type`; `description` is a spawned thread's `agent_path` (`/root/<task>`) and `null` for auto-review. Agent `status` is `finished` once the thread's latest turn event in its rollout is `task_complete` or `turn_aborted`, or once its `SubagentStop` fired and no `task_started` has followed. Otherwise it is `running`; auto-review threads are reused, so a new task makes them `running` again.
 - Grouping, dating, `prompt_id` and running totals follow the Claude rules above. `prompt_id` is the record's `root_turn_id`, so a sub-agent's spend carries the parent prompt's id.
 - A record without a model is priced with its turn's `turn_context` model.
 - `tokens.input` is fresh non-cached input only; cached input is stored separately as `tokens.cache_read`.
 - `tokens.reasoning` is informational: Codex `output_tokens` already includes reasoning, so reasoning is charged once, as part of output.
 - Old-format state (per-session cumulative totals) is migrated on the session's next hook: the main-thread records those totals cover are marked seen. Sub-agent and auto-review records were never logged, so they are recorded then.
-- No Codex session file, status line or spend command.
+- No Codex status line.
 - Cost rates per model (credits/million, converted to USD): see `plugin/hooks/hosts/codex/model_pricing.py`.
 
 ## Token usage widget

@@ -14,17 +14,20 @@ from datetime import datetime
 from pathlib import Path
 
 from ..ledger_common import (PRUNE_AFTER, after_seen_until, apply, apply_in_order, commit, count,
-                             format_ts, locked, now_iso, prune_sessions, text, write_json_atomic)
+                             format_ts, locked, now_iso, prune_session_files, prune_sessions, text,
+                             write_json_atomic, write_session_file)
 from .compute_spend import compute_spend
 from .model_pricing import STATE_JSON, USAGE_DIR, USAGE_JSONL
 
 STATE_VERSION = 2
 SESSIONS_ROOT = Path.home() / ".codex/sessions"
 LOCK_FILE = USAGE_DIR / "state.lock"
+SESSIONS_DIR = USAGE_DIR / "sessions"
 TOKEN_FIELDS = ("input", "output", "cache_read", "reasoning")
 # Codex can fire Stop before the final record reaches the rollout file.
 RETRY_DELAYS = (0.1, 0.15, 0.2, 0.25)
 AUTO_REVIEW = "auto-review"
+TASK_ENDED = ("task_complete", "turn_aborted")
 
 
 def _derive_project(cwd: str) -> str:
@@ -82,6 +85,62 @@ def agent_type(meta: dict):
     spawn = sub.get("thread_spawn") or {}
     return (spawn.get("agent_role") or spawn.get("agent_nickname") or meta.get("agent_nickname")
             or spawn.get("agent_path") or meta.get("agent_path"))
+
+
+def description(meta: dict):
+    """A spawned thread's agent path (`/root/<task>`); auto-review threads have none."""
+    sub = (meta.get("source") or {}).get("subagent") if isinstance(meta.get("source"), dict) else None
+    if not isinstance(sub, dict) or sub.get("other") == "guardian":
+        return None
+    spawn = sub.get("thread_spawn") or {}
+    return text(spawn.get("agent_path")) or text(meta.get("agent_path")) or None
+
+
+def task_progress(path: Path):
+    """(tasks started, last task event) from the rollout's turn lifecycle events."""
+    started, last = 0, None
+    try:
+        f = path.open(encoding="utf-8")
+    except OSError:
+        return started, last
+    with f:
+        for line in f:
+            if '"event_msg"' not in line:
+                continue
+            try:
+                d = json.loads(line)
+            except ValueError:
+                continue
+            p = d.get("payload") if isinstance(d, dict) else None
+            kind = p.get("type") if isinstance(p, dict) else None
+            if kind == "task_started":
+                started += 1
+            if kind == "task_started" or kind in TASK_ENDED:
+                last = kind
+    return started, last
+
+
+def _update_agents(sess: dict, metas: dict, progress: dict, stopped_thread) -> None:
+    """Refresh each agent's type, description and status.
+
+    An agent is finished once its latest task ended in its rollout, or once
+    its `SubagentStop` fired and no task has started since (threads such as
+    auto-review are reused). Until then it is running.
+    """
+    if stopped_thread in metas:
+        agent = sess["agents"].setdefault(stopped_thread, {"spend": 0.0})
+        agent["stopped_turns"] = progress[stopped_thread][0]
+    for agent_id, agent in sess["agents"].items():
+        meta = metas.get(agent_id)
+        if meta is not None:
+            agent["agent_type"] = agent_type(meta) or agent.get("agent_type")
+            agent["description"] = description(meta)
+        if agent_id not in progress:
+            continue
+        started, last = progress[agent_id]
+        stopped = agent.get("stopped_turns")
+        ended = last in TASK_ENDED or (stopped is not None and started <= stopped)
+        agent["status"] = "finished" if ended else "running"
 
 
 def read_records(path: Path, session_id: str):
@@ -229,8 +288,11 @@ def _scan(session_id, files):
     return {p: read_records(p, session_id) for p in files}
 
 
-def _record_session(state, session_id, main, project, wait_for=None, hook_agent=(None, None)):
+def _record_session(state, session_id, main, project, wait_for=None, hook_agent=(None, None),
+                    stopped=None):
     """Record the session's unseen records. Returns (entries, main_new, prior_main).
+
+    `stopped` is the thread id whose `SubagentStop` fired, if any.
 
     State is saved before the session's entries are logged, so a hook that
     dies part-way (say mid-sweep) can't make the next hook log them again.
@@ -254,11 +316,13 @@ def _record_session(state, session_id, main, project, wait_for=None, hook_agent=
     # Pruned session: everything up to `seen_until` was already recorded.
     by_file = {p: after_seen_until(sess, records) for p, records in by_file.items()}
 
-    types = {}
+    types, metas, progress = {}, {}, {}
     for p in files:
         meta = read_meta(p)
         if meta.get("id") and meta.get("id") != session_id:
             types[meta["id"]] = agent_type(meta)
+            metas[meta["id"]] = meta
+            progress[meta["id"]] = task_progress(p)
 
     new, keys = [], set()
     for records in by_file.values():
@@ -297,9 +361,12 @@ def _record_session(state, session_id, main, project, wait_for=None, hook_agent=
     if seen:
         sess["seen"] = sorted(seen)
         sess["project"] = project
+        _update_agents(sess, metas, progress, stopped)
         state["sessions"][session_id] = sess
     if entries:
         commit(STATE_JSON, state, USAGE_JSONL, entries)
+    if seen:
+        write_session_file(SESSIONS_DIR, session_id, sess)
     return entries, [r for r in new if r.agent_id is None], prior_main
 
 
@@ -330,7 +397,9 @@ def _sweep(state, skip_session):
             cwd = read_meta(main).get("cwd")
         entries += _record_session(state, sid, main, _derive_project(cwd or ""))[0]
     state["last_sweep"] = started
-    _prune_state(state, time.time() - PRUNE_AFTER)
+    cutoff = time.time() - PRUNE_AFTER
+    prune_session_files(SESSIONS_DIR, cutoff)
+    _prune_state(state, cutoff)
     return entries
 
 
@@ -372,9 +441,12 @@ def record_hook(stdin_data: dict) -> dict:
     session_id, main = resolve_session(stdin_data)
     project = _derive_project(stdin_data.get("cwd") or os.environ.get("PWD") or "")
 
-    wait_for = None
-    if event == "SubagentStop" and stdin_data.get("agent_transcript_path"):
-        wait_for = Path(stdin_data["agent_transcript_path"])
+    wait_for, stopped = None, None
+    if event == "SubagentStop":
+        stopped = stdin_data.get("agent_id")
+        if stdin_data.get("agent_transcript_path"):
+            wait_for = Path(stdin_data["agent_transcript_path"])
+            stopped = read_meta(wait_for).get("id") or stopped
     elif event != "SessionStart":
         wait_for = main
 
@@ -382,7 +454,7 @@ def record_hook(stdin_data: dict) -> dict:
         state = _load_state()
         entries, main_new, prior_main = _record_session(
             state, session_id, main, project, wait_for,
-            (stdin_data.get("agent_id"), stdin_data.get("agent_type")))
+            (stdin_data.get("agent_id"), stdin_data.get("agent_type")), stopped)
         if event == "SessionStart":
             entries += _sweep(state, session_id)
         write_json_atomic(STATE_JSON, state)
