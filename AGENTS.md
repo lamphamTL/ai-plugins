@@ -7,10 +7,10 @@ Plugins for Claude Code and Codex CLI, plus a native macOS token usage widget.
 
 ### Claude
 
-Written by `plugin/hooks/scripts/track-tokens.py` (ledger in `plugin/hooks/hosts/claude/ledger.py`) on every `Stop`, `SubagentStop` and `Interrupt` event.
+Written by `plugin/hooks/scripts/track-tokens.py` (ledger in `plugin/hooks/hosts/claude/ledger.py`) on every `Stop`, `SubagentStop`, `Interrupt` and `SessionStart` event.
 
 **Location:** `~/.claude/token-usage/usage.jsonl`
-**State file:** `~/.claude/token-usage/state.json` (per session: the messages already recorded and the running totals; locked via `state.lock`)
+**State file:** `~/.claude/token-usage/state.json` (per session: the messages already recorded and the running totals, plus the last sweep time; locked via `state.lock`)
 **Session file:** `~/.claude/token-usage/sessions/<session_id>.json` (the session's latest totals, overwritten on every hook that records)
 
 ```json
@@ -32,6 +32,8 @@ Written by `plugin/hooks/scripts/track-tokens.py` (ledger in `plugin/hooks/hosts
 ```
 
 - Spend is recorded **once per API message** (`message.id` + `requestId`). Every recording hook scans the session's main transcript and all sub-agent transcripts (`<session>/subagents/agent-*.jsonl`) and records only messages it hasn't seen before, so repeated or parallel hooks can't double-count. See `docs/adr/adr-spend-recording.md`.
+- **`SessionStart` sweep:** besides its own session, `SessionStart` scans every other session's transcripts (`~/.claude/projects/*/<session>.jsonl` and its sub-agents) changed since the last sweep and records their unseen messages, so usage written after a session's last hook is counted. Unchanged transcripts are skipped. The first sweep after install starts from that moment and doesn't backfill history.
+- **Pruning (same sweep):** session files older than 7 days are deleted. A session whose transcripts haven't changed in 7 days has its list of seen message keys replaced by `seen_until` (its latest recorded message time); its running totals stay. Transcripts are append-only, so if the session is resumed, messages up to `seen_until` are treated as already recorded and the new ones continue the old totals. A session whose transcript no longer exists (Claude Code deletes old transcripts) is dropped from state.
 - One entry per (session, agent, model, UTC day) group of new messages. `ts` is the group's last message time, so a hook spanning midnight UTC writes one entry per day. A hook with nothing new writes nothing.
 - `project` is the **basename** of `cwd`, with worktree paths (`/.claude/worktrees/<name>`) resolved to the parent project name.
 - `prompt_id` is the transcript's `promptId` of the user message that started the prompt (or that message's `uuid` in transcripts without `promptId`).
