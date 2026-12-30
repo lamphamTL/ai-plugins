@@ -31,7 +31,7 @@ Each `hooks.json` sets `INTENT_HOST=claude` or `INTENT_HOST=codex` on the script
 **Availability**: Claude + Codex
 
 **Script:** `hooks/scripts/track-tokens.py`
-**Hook:** `Stop` (+ `SubagentStop` and `Interrupt` for Claude)
+**Hook:** `Stop` (+ `SubagentStop`, `Interrupt` and `SessionStart` for Claude; `SessionStart` also sweeps leftovers from other sessions)
 
 Claude → records each API message once in `~/.claude/token-usage/usage.jsonl`, with the session's running totals, and mirrors the latest totals in `~/.claude/token-usage/sessions/<session_id>.json`.
 Codex → appends to `~/.codex/token-usage/usage.jsonl`. `tokens.input` is fresh non-cached input only; cached input is stored separately as `tokens.cache_read`.
