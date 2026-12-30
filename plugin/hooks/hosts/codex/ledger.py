@@ -13,8 +13,8 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from ..ledger_common import (apply, apply_in_order, commit, count, format_ts, locked, now_iso, text,
-                             write_json_atomic)
+from ..ledger_common import (PRUNE_AFTER, after_seen_until, apply, apply_in_order, commit, count,
+                             format_ts, locked, now_iso, prune_sessions, text, write_json_atomic)
 from .compute_spend import compute_spend
 from .model_pricing import STATE_JSON, USAGE_DIR, USAGE_JSONL
 
@@ -251,6 +251,8 @@ def _record_session(state, session_id, main, project, wait_for=None, hook_agent=
             time.sleep(delay)
             files = session_files(session_id, main)
             by_file = _scan(session_id, files)
+    # Pruned session: everything up to `seen_until` was already recorded.
+    by_file = {p: after_seen_until(sess, records) for p, records in by_file.items()}
 
     types = {}
     for p in files:
@@ -328,7 +330,40 @@ def _sweep(state, skip_session):
             cwd = read_meta(main).get("cwd")
         entries += _record_session(state, sid, main, _derive_project(cwd or ""))[0]
     state["last_sweep"] = started
+    _prune_state(state, time.time() - PRUNE_AFTER)
     return entries
+
+
+def _prune_state(state, cutoff: float) -> None:
+    """Prune idle and deleted sessions; see ledger_common.prune_sessions.
+
+    A session whose main rollout is gone is dropped.
+    """
+    by_session, mains = {}, set()
+    for p in _rollouts():
+        meta = read_meta(p)
+        sid = meta.get("session_id") or meta.get("id")
+        if sid:
+            by_session.setdefault(sid, []).append(p)
+            if meta.get("id") == sid:
+                mains.add(sid)
+
+    def locate(session_id, sess):
+        files = by_session.get(session_id, [])
+        if session_id not in mains and _find_main(session_id) is None:
+            return None
+        mtimes = []
+        for p in files:
+            try:
+                mtimes.append(p.stat().st_mtime)
+            except OSError:
+                pass
+
+        def scan():
+            return [r for p in files for r in read_records(p, session_id)]
+        return max(mtimes, default=0.0), scan
+
+    prune_sessions(state, cutoff, locate)
 
 
 def record_hook(stdin_data: dict) -> dict:

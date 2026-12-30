@@ -9,6 +9,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -378,6 +379,58 @@ class UpgradeTests(CodexHarness):
 
 
 class SessionStartTests(CodexHarness):
+    def start_other_session(self):
+        other = "01a30000-0000-7000-8000-0000000000d2"
+        path = self.rollout(other)
+        if not path.exists():
+            line = meta_line(other)
+            line["payload"]["session_id"] = other
+            self.append(path, line)
+        self.run_hook(self.payload("SessionStart", session_id=other, transcript_path=str(path),
+                                   source="startup"))
+
+    def age(self, path, days):
+        t = time.time() - days * 86400
+        os.utime(path, (t, t))
+
+    def test_idle_session_state_is_pruned_and_a_later_resume_is_not_double_counted(self):
+        agent = "01a30000-0000-7000-8000-0000000000a3"
+        self.append(self.main, record_line("resp-1", input_tokens=1_000_000))
+        self.append(self.rollout(agent), meta_line(agent, SPAWN),
+                    record_line("resp-a1", thread_id=agent, input_tokens=1_000_000))
+        self.run_hook(self.payload())
+        self.age(self.main, 8)
+        self.age(self.rollout(agent), 8)
+
+        self.start_other_session()
+        state_text = (self.usage_dir / "state.json").read_text()
+        self.assertNotIn("resp-1", state_text)
+        self.assertNotIn("resp-a1", state_text)
+
+        # Resumed: Codex appends to the same rollout.
+        self.append(self.main, record_line("resp-2", ts="2026-12-30T11:00:00.000Z",
+                                           output_tokens=100_000))
+        self.run_hook(self.payload())
+
+        entries = [e for e in self.entries() if e["session_id"] == SESSION]
+        self.assertEqual(len(entries), 3)
+        self.assertEqual(entries[-1]["tokens"]["output"], 100_000)
+        self.assertEqual(entries[-1]["session_spend"], 13.0)
+
+    def test_recently_active_session_state_is_kept(self):
+        self.append(self.main, record_line("resp-1", input_tokens=1_000_000))
+        self.run_hook(self.payload())
+        self.age(self.main, 6)
+        self.start_other_session()
+        self.assertIn("resp-1", (self.usage_dir / "state.json").read_text())
+
+    def test_state_of_sessions_whose_rollouts_are_gone_is_dropped(self):
+        self.append(self.main, record_line("resp-1", input_tokens=1_000_000))
+        self.run_hook(self.payload())
+        self.main.unlink()
+        self.start_other_session()
+        self.assertNotIn(SESSION, self.state()["sessions"])
+
     def test_session_start_sweeps_leftovers_from_other_sessions(self):
         # Establish the sweep baseline, then leave unrecorded spend in a session.
         self.run_hook(self.payload())

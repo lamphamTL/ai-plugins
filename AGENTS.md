@@ -95,6 +95,7 @@ Written by `plugin/hooks/scripts/track-tokens.py` (ledger in `plugin/hooks/hosts
 - Every recording hook scans the session's main rollout plus every rollout whose `session_meta.session_id` is the session id: spawned sub-agents (`source.subagent.thread_spawn`) and auto-review threads (`source.subagent.other: "guardian"`). Entries are attributed by the record's `thread_id`; the main thread has `agent_id: null`.
 - `agent_type` is `auto-review` for auto-review threads, otherwise the sub-agent's role, nickname or path.
 - `SessionStart` also records leftovers from other sessions' rollouts changed since the last sweep (`last_sweep` in the state file).
+- **Pruning (same sweep):** a session whose rollouts haven't changed in 7 days has its seen response ids replaced by `seen_until`, as for Claude; a session whose main rollout no longer exists is dropped from state.
 - Grouping, dating, `prompt_id` and running totals follow the Claude rules above. `prompt_id` is the record's `root_turn_id`, so a sub-agent's spend carries the parent prompt's id.
 - A record without a model is priced with its turn's `turn_context` model.
 - `tokens.input` is fresh non-cached input only; cached input is stored separately as `tokens.cache_read`.
