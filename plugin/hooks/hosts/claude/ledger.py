@@ -89,11 +89,13 @@ def _usage_tokens(usage: dict) -> dict:
 
 
 class Message:
-    __slots__ = ("key", "agent_id", "model", "ts", "prompt_id", "tokens")
+    __slots__ = ("key", "agent_id", "model", "ts", "prompt_id", "tokens", "complete", "last")
 
-    def __init__(self, key, agent_id, model, ts, prompt_id, tokens):
+    def __init__(self, key, agent_id, model, ts, prompt_id, tokens, complete=True):
         self.key, self.agent_id, self.model = key, agent_id, model
         self.ts, self.prompt_id, self.tokens = ts, prompt_id, tokens
+        # `complete`: the latest line has a stop_reason. `last`: the file's final message.
+        self.complete, self.last = complete, False
 
     @property
     def cost(self):
@@ -111,12 +113,16 @@ def _starts_prompt(line: dict) -> bool:
 def read_messages(path: Path, agent_id):
     """API messages in file order, once each, tagged with the prompt they belong to.
 
+    Claude Code writes one line per content block of a message, and early
+    lines can carry partial `output_tokens`, so a message's usage, time and
+    model come from its latest line.
+
     The prompt id is the `promptId` of the latest user line. Transcripts that
     predate `promptId` fall back to the uuid of the user message that started
     the prompt (the latest user line that isn't a tool result).
     """
     messages, by_key = [], {}
-    prompt_id = None
+    prompt_id, last_key = None, None
     try:
         f = path.open(encoding="utf-8")
     except OSError:
@@ -144,15 +150,22 @@ def read_messages(path: Path, agent_id):
                 key = f"uuid:{d['uuid']}"
             else:
                 continue
-            if key in by_key:
-                continue
             tokens = _usage_tokens(msg["usage"])
             if not any(tokens.values()):
                 continue
-            m = Message(key, agent_id, _text(msg.get("model")) or "unknown",
-                        _text(d.get("timestamp")), prompt_id, tokens)
+            model = _text(msg.get("model")) or "unknown"
+            ts, complete = _text(d.get("timestamp")), bool(msg.get("stop_reason"))
+            last_key = key
+            m = by_key.get(key)
+            if m is not None:
+                m.tokens, m.model, m.complete = tokens, model, complete
+                m.ts = ts or m.ts
+                continue
+            m = Message(key, agent_id, model, ts, prompt_id, tokens, complete)
             by_key[key] = m
             messages.append(m)
+    if last_key:
+        by_key[last_key].last = True
     return messages
 
 
@@ -256,6 +269,21 @@ def _drop_before(messages_by_file: dict, until: float) -> dict:
             for a, msgs in messages_by_file.items()}
 
 
+def _drop_unfinished(messages_by_file: dict, running) -> dict:
+    """Hold back a running sub-agent's last message while it may still be streaming.
+
+    It is recorded once its stop_reason lands, a later message follows it, or
+    the agent finishes. The main thread and finished agents are taken as is.
+    """
+    return {a: [m for m in msgs if not (a in running and m.last and not m.complete)]
+            for a, msgs in messages_by_file.items()}
+
+
+def _is_finished(meta: dict, agent_id, hook_agent, sess: dict) -> bool:
+    return (bool(meta.get("finished") or meta.get("stoppedByUser")) or agent_id == hook_agent
+            or (sess["agents"].get(agent_id) or {}).get("status") == "finished")
+
+
 def _has_unseen(messages_by_file, agent_id, seen) -> bool:
     return any(m.key not in seen for m in messages_by_file.get(agent_id, []))
 
@@ -327,8 +355,10 @@ def _record_session(state: dict, stdin_data: dict, project: str, wait: bool):
         if until is not None:
             messages_by_file = _drop_before(messages_by_file, until)
 
-    new = [m for msgs in messages_by_file.values() for m in msgs if m.key not in seen]
     metas = {a: _read_meta(p) for a, p in files.items() if a is not None}
+    running = {a for a in metas if not _is_finished(metas[a], a, hook_agent, sess)}
+    messages_by_file = _drop_unfinished(messages_by_file, running)
+    new = [m for msgs in messages_by_file.values() for m in msgs if m.key not in seen]
     prior_main_cache = sess["main_spend"] > 0
 
     entries = []
@@ -369,9 +399,8 @@ def _record_session(state: dict, stdin_data: dict, project: str, wait: bool):
         meta = metas.get(agent_id, {})
         agent["description"] = meta.get("description", agent.get("description"))
         agent["agent_type"] = meta.get("agentType") or agent.get("agent_type")
-        finished = (bool(meta.get("finished") or meta.get("stoppedByUser"))
-                    or agent_id == hook_agent or agent.get("status") == "finished")
-        agent["status"] = "finished" if finished else "running"
+        agent["status"] = ("finished" if _is_finished(meta, agent_id, hook_agent, sess)
+                           else "running")
     state["sessions"][session_id] = sess
 
     _commit(STATE_JSON, state, USAGE_JSONL, entries)

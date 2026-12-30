@@ -33,7 +33,8 @@ def user_line(prompt_id, text="hello", ts="2026-12-30T10:00:00.000Z", uuid=None,
 
 
 def assistant_line(msg_id, ts="2026-12-30T10:00:05.000Z", model=MODEL, input_tokens=0,
-                   output_tokens=0, cache_read=0, cache_5m=0, cache_1h=0, request_id=None):
+                   output_tokens=0, cache_read=0, cache_5m=0, cache_1h=0, request_id=None,
+                   stop_reason="end_turn"):
     return {
         "type": "assistant",
         "uuid": f"a-{msg_id}-{ts}",
@@ -45,6 +46,7 @@ def assistant_line(msg_id, ts="2026-12-30T10:00:05.000Z", model=MODEL, input_tok
             "model": model,
             "role": "assistant",
             "content": [{"type": "text", "text": "hi"}],
+            "stop_reason": stop_reason,
             "usage": {
                 "input_tokens": input_tokens,
                 "output_tokens": output_tokens,
@@ -164,6 +166,15 @@ class DeduplicationTests(LedgerHarness):
         self.assertEqual(entry["agents_spend"], 0)
         self.assertEqual(entry["agent_count"], 0)
 
+    def test_the_latest_line_of_a_message_gives_its_usage(self):
+        # Early content-block lines can carry partial output_tokens.
+        self.append(self.main, user_line("p1"),
+                    assistant_line("msg-1", output_tokens=10, stop_reason=None),
+                    assistant_line("msg-1", ts="2026-12-30T10:00:08.000Z", output_tokens=1000))
+        self.run_hook(self.payload())
+        [entry] = self.entries()
+        self.assertEqual(entry["tokens"]["output"], 1000)
+
     def test_repeated_hook_with_nothing_new_writes_nothing(self):
         self.append(self.main, user_line("p1"), assistant_line("msg-1", output_tokens=1000))
         self.run_hook(self.payload())
@@ -279,6 +290,24 @@ class SubAgentTests(LedgerHarness):
         self.assertEqual(last["prompt_id"], "p1")
         self.assertEqual(self.session_file()["agents"][0]["status"], "finished")
         self.assertEqual(len(self.entries()), 3)
+
+    def test_running_agents_unfinished_last_message_waits_until_complete(self):
+        self.write_meta("ag1")
+        self.append(self.main, user_line("p1"), assistant_line("msg-1", output_tokens=1000))
+        self.append(self.agent_path("ag1"), user_line("p1"),
+                    assistant_line("sub-1", ts="2026-12-30T10:00:03.000Z", output_tokens=10,
+                                   stop_reason=None))
+        self.run_hook(self.payload())
+        self.assertEqual([e["isSubAgent"] for e in self.entries()], [False])
+
+        self.append(self.agent_path("ag1"),
+                    assistant_line("sub-1", ts="2026-12-30T10:00:09.000Z", output_tokens=4000))
+        self.write_meta("ag1", finished=True)
+        self.run_hook(self.subagent_payload("ag1"))
+
+        last = self.entries()[-1]
+        self.assertEqual((last["agent_id"], last["tokens"]["output"]), ("ag1", 4000))
+        self.assertEqual(len(self.entries()), 2)
 
     def test_subagent_stop_with_nothing_new_still_marks_the_agent_finished(self):
         self.write_meta("ag1")
