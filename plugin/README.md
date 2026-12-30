@@ -46,8 +46,10 @@ Rates per model: see `hooks/hosts/claude/model_pricing.py` (USD/million) and `ho
 **Config:** `statusLine` in `~/.claude/settings.json`
 
 ```text
-[claude-sonnet-4-6] in:37(330529) out:4278 cache(r/w):293471/31058 ctx:0% cost:$0.2687
+[Sonnet 4.6] sid:<uuid> in:37(330529) out:4278 cache(r/w):293471/31058 hit:88% ctx:33%(330.5K) prompt $1.52 session $12.37 (including 2 agents $1.10)
 ```
+
+Spend comes from the session file (`~/.claude/token-usage/sessions/<session_id>.json`). `prompt` is the main thread's spend for the last prompt, `session` is the session's running spend, and the agent part appears only once sub-agent spend has been recorded. A session with no session file yet shows no spend segment.
 
 Wire via the bundled skill (idempotent):
 

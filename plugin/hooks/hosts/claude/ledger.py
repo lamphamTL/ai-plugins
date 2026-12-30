@@ -20,7 +20,6 @@ from .model_pricing import COMPACTION_DIR, STATE_JSON, USAGE_DIR, USAGE_JSONL
 STATE_VERSION = 2
 SESSIONS_DIR = USAGE_DIR / "sessions"
 LOCK_FILE = USAGE_DIR / "state.lock"
-LAST_TURN_JSON = USAGE_DIR / "last-turn.json"
 TOKEN_FIELDS = ("input", "output", "cache_write_5m", "cache_write_1h", "cache_read")
 # Claude Code can fire Stop before the final message reaches the transcript.
 RETRY_DELAYS = (0.1, 0.15, 0.2, 0.25)
@@ -384,8 +383,6 @@ def record_hook(stdin_data: dict) -> dict:
         _write_session_file(session_id, sess)
 
         main_new = [m for m in new if m.agent_id is None]
-        if main_new:
-            _write_last_turn(session_id, main_new, sess)
 
     return {
         "entries": entries,
@@ -420,16 +417,6 @@ def _write_session_file(session_id: str, sess: dict) -> None:
     tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
     tmp.write_text(json.dumps(doc))
     os.replace(tmp, path)
-
-
-def _write_last_turn(session_id: str, main_new, sess: dict) -> None:
-    """Legacy status line source; replaced by the session file."""
-    tokens = {k: sum(m.tokens[k] for m in main_new) for k in TOKEN_FIELDS}
-    LAST_TURN_JSON.write_text(json.dumps({
-        "session_id": session_id,
-        **tokens,
-        "cost_usd":   round(sess["prompt_spend"], 6),
-    }))
 
 
 def _cache_hit_pct(main_new, prior_cache: bool):
