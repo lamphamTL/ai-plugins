@@ -113,12 +113,17 @@ class CodexHarness(unittest.TestCase):
     def env(self):
         return {**os.environ, "HOME": str(self.home), "TOKEN_USAGE_NO_NOTIFY": "1"}
 
-    def run_hook(self, payload):
+    def run_hook(self, payload, check=True):
         proc = subprocess.run(
             [sys.executable, str(TRACKER), "codex"], input=json.dumps(payload),
             capture_output=True, env=self.env(), text=True, timeout=30,
         )
-        self.assertEqual(proc.returncode, 0, proc.stderr)
+        if check:
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+        return proc.returncode
+
+    def state(self):
+        return json.loads((self.usage_dir / "state.json").read_text())
 
     # --- readers --------------------------------------------------------
 
@@ -291,6 +296,32 @@ class SubAgentTests(CodexHarness):
                     record_line("resp-other", thread_id=other, input_tokens=1_000_000))
         self.run_hook(self.payload())
         self.assertEqual(self.entries(), [])
+
+
+class FailureTests(CodexHarness):
+    def test_a_hook_that_fails_to_save_state_logs_nothing_so_a_retry_cannot_double_log(self):
+        self.append(self.main, record_line("resp-1", input_tokens=1_000_000))
+        state = self.usage_dir / "state.json"
+        state.mkdir(parents=True)  # saving state fails
+        self.assertNotEqual(self.run_hook(self.payload(), check=False), 0)
+        state.rmdir()
+
+        self.run_hook(self.payload())
+
+        self.assertEqual(len(self.entries()), 1)
+
+    def test_malformed_lines_are_skipped_and_the_rest_recorded(self):
+        broken = record_line("resp-0", output_tokens=100_000)
+        broken["timestamp"] = 12345
+        broken["payload"]["model"] = 7
+        weird = record_line("resp-1", output_tokens=100_000)
+        weird["payload"]["usage"]["input_tokens"] = "lots"
+        self.append(self.main, broken, weird, "not a dict",
+                    {"type": "token_usage_record", "payload": {"response_id": "r", "usage": 3}},
+                    {"type": "turn_context", "payload": "oops"},
+                    record_line("resp-2", output_tokens=100_000))
+        self.run_hook(self.payload())
+        self.assertEqual(sum(e["tokens"]["output"] for e in self.entries()), 300_000)
 
 
 class UpgradeTests(CodexHarness):

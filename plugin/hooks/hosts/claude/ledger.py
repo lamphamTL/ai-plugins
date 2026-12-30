@@ -12,6 +12,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from ..ledger_common import apply as _apply
+from ..ledger_common import commit as _commit
+from ..ledger_common import count as _count
+from ..ledger_common import text as _text
 from ..ledger_common import format_ts as _format_ts
 from ..ledger_common import group as _group
 from ..ledger_common import locked
@@ -67,8 +70,8 @@ def _record_compaction(session_id: str, ctx_tokens: int) -> None:
 
 def _usage_tokens(usage: dict) -> dict:
     """Normalize one API usage block into the token fields we bill."""
-    cc = usage.get("cache_creation") or {}
-    if cc:
+    cc = usage.get("cache_creation")
+    if isinstance(cc, dict) and cc:
         write_5m = cc.get("ephemeral_5m_input_tokens", 0)
         write_1h = cc.get("ephemeral_1h_input_tokens", 0)
     else:
@@ -76,11 +79,11 @@ def _usage_tokens(usage: dict) -> dict:
         write_5m = usage.get("cache_creation_input_tokens", 0)
         write_1h = 0
     return {
-        "input":          usage.get("input_tokens", 0),
-        "output":         usage.get("output_tokens", 0),
-        "cache_write_5m": write_5m,
-        "cache_write_1h": write_1h,
-        "cache_read":     usage.get("cache_read_input_tokens", 0),
+        "input":          _count(usage.get("input_tokens")),
+        "output":         _count(usage.get("output_tokens")),
+        "cache_write_5m": _count(write_5m),
+        "cache_write_1h": _count(write_1h),
+        "cache_read":     _count(usage.get("cache_read_input_tokens")),
     }
 
 
@@ -98,7 +101,8 @@ class Message:
 
 
 def _starts_prompt(line: dict) -> bool:
-    content = (line.get("message") or {}).get("content")
+    message = line.get("message")
+    content = message.get("content") if isinstance(message, dict) else None
     if isinstance(content, list):
         return not any(isinstance(c, dict) and c.get("type") == "tool_result" for c in content)
     return not line.get("isMeta")
@@ -126,17 +130,17 @@ def read_messages(path: Path, agent_id):
             if not isinstance(d, dict):
                 continue
             if d.get("type") == "user":
-                if d.get("promptId"):
+                if _text(d.get("promptId")):
                     prompt_id = d["promptId"]
-                elif _starts_prompt(d) and d.get("uuid"):
+                elif _starts_prompt(d) and _text(d.get("uuid")):
                     prompt_id = d["uuid"]
                 continue
             msg = d.get("message")
-            if not isinstance(msg, dict) or not msg.get("usage"):
+            if not isinstance(msg, dict) or not isinstance(msg.get("usage"), dict):
                 continue
-            if msg.get("id"):
+            if _text(msg.get("id")):
                 key = f"{msg['id']}:{d.get('requestId')}"
-            elif d.get("uuid"):
+            elif _text(d.get("uuid")):
                 key = f"uuid:{d['uuid']}"
             else:
                 continue
@@ -145,8 +149,8 @@ def read_messages(path: Path, agent_id):
             tokens = _usage_tokens(msg["usage"])
             if not any(tokens.values()):
                 continue
-            m = Message(key, agent_id, msg.get("model") or "unknown",
-                        d.get("timestamp") or "", prompt_id, tokens)
+            m = Message(key, agent_id, _text(msg.get("model")) or "unknown",
+                        _text(d.get("timestamp")), prompt_id, tokens)
             by_key[key] = m
             messages.append(m)
     return messages
@@ -296,7 +300,11 @@ def record_hook(stdin_data: dict) -> dict:
 
 
 def _record_session(state: dict, stdin_data: dict, project: str, wait: bool):
-    """Record one session's unseen messages. Caller holds the lock and saves state."""
+    """Record one session's unseen messages. Caller holds the lock.
+
+    State is saved before the session's entries are logged, so a hook that
+    dies part-way (say mid-sweep) can't make the next hook log them again.
+    """
     session_id = stdin_data.get("session_id") or "unknown"
     hook_agent = _hook_agent(stdin_data)
     sess = state["sessions"].get(session_id)
@@ -366,10 +374,7 @@ def _record_session(state: dict, stdin_data: dict, project: str, wait: bool):
         agent["status"] = "finished" if finished else "running"
     state["sessions"][session_id] = sess
 
-    if entries:
-        with open(USAGE_JSONL, "a", encoding="utf-8") as f:
-            for entry in entries:
-                f.write(json.dumps(entry) + "\n")
+    _commit(STATE_JSON, state, USAGE_JSONL, entries)
     _write_session_file(session_id, sess)
 
     main_new = [m for m in new if m.agent_id is None]
@@ -464,7 +469,7 @@ def _prune_state(state: dict, cutoff: float) -> None:
 
 
 def _parse_ts(ts):
-    if not ts:
+    if not ts or not isinstance(ts, str):
         return None
     try:
         return datetime.fromisoformat(ts.replace("Z", "+00:00")).timestamp()

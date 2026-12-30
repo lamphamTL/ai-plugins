@@ -13,7 +13,8 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from ..ledger_common import apply, format_ts, group, locked, now_iso, totals, write_json_atomic
+from ..ledger_common import (apply, commit, count, format_ts, group, locked, now_iso, text,
+                             totals, write_json_atomic)
 from .compute_spend import compute_spend
 from .model_pricing import STATE_JSON, USAGE_DIR, USAGE_JSONL
 
@@ -99,29 +100,35 @@ def read_records(path: Path, session_id: str):
                 continue
             if not isinstance(d, dict):
                 continue
-            p = d.get("payload") or {}
+            p = d.get("payload")
+            if not isinstance(p, dict):
+                continue
             if d.get("type") == "turn_context":
-                if p.get("model"):
-                    turn_models[p.get("turn_id")] = last_model = p["model"]
+                if text(p.get("model")):
+                    turn_models[text(p.get("turn_id"))] = last_model = p["model"]
                 continue
-            if d.get("type") != "token_usage_record" or not p.get("response_id"):
+            if d.get("type") != "token_usage_record" or not text(p.get("response_id")):
                 continue
-            u = p.get("usage") or {}
-            cached = u.get("cached_input_tokens", 0)
+            u = p.get("usage")
+            if not isinstance(u, dict):
+                continue
+            cached = count(u.get("cached_input_tokens"))
             tokens = {
-                "input":      u.get("input_tokens", 0) - cached,
-                "output":     u.get("output_tokens", 0),
+                "input":      max(count(u.get("input_tokens")) - cached, 0),
+                "output":     count(u.get("output_tokens")),
                 "cache_read": cached,
-                "reasoning":  u.get("reasoning_output_tokens", 0),
+                "reasoning":  count(u.get("reasoning_output_tokens")),
             }
             if not any(tokens.values()):
                 continue
             # Early records carry no model; the turn's context names it.
-            model = p.get("model") or turn_models.get(p.get("turn_id")) or last_model or "unknown"
-            thread = p.get("thread_id") or file_thread
+            model = (text(p.get("model")) or turn_models.get(text(p.get("turn_id"))) or last_model
+                     or "unknown")
+            thread = text(p.get("thread_id")) or file_thread
             records.append(Record(
                 p["response_id"], None if thread == session_id else thread, model,
-                d.get("timestamp") or "", p.get("root_turn_id") or p.get("turn_id"), tokens,
+                text(d.get("timestamp")), text(p.get("root_turn_id")) or text(p.get("turn_id")) or None,
+                tokens,
             ))
     return records
 
@@ -223,7 +230,11 @@ def _scan(session_id, files):
 
 
 def _record_session(state, session_id, main, project, wait_for=None, hook_agent=(None, None)):
-    """Record the session's unseen records. Returns (entries, main_new, prior_main)."""
+    """Record the session's unseen records. Returns (entries, main_new, prior_main).
+
+    State is saved before the session's entries are logged, so a hook that
+    dies part-way (say mid-sweep) can't make the next hook log them again.
+    """
     files = session_files(session_id, main)
     by_file = _scan(session_id, files)
     sess = state["sessions"].get(session_id)
@@ -285,6 +296,8 @@ def _record_session(state, session_id, main, project, wait_for=None, hook_agent=
         sess["seen"] = sorted(seen)
         sess["project"] = project
         state["sessions"][session_id] = sess
+    if entries:
+        commit(STATE_JSON, state, USAGE_JSONL, entries)
     return entries, [r for r in new if r.agent_id is None], prior_main
 
 
@@ -292,7 +305,8 @@ def _sweep(state, skip_session):
     """Record leftovers in rollouts changed since the last sweep."""
     started = now_iso()
     try:
-        since = datetime.fromisoformat(state.get("last_sweep", started).replace("Z", "+00:00")).timestamp()
+        since = datetime.fromisoformat(
+            (text(state.get("last_sweep")) or started).replace("Z", "+00:00")).timestamp()
     except ValueError:
         since = 0
     mains = {}
@@ -336,10 +350,6 @@ def record_hook(stdin_data: dict) -> dict:
             (stdin_data.get("agent_id"), stdin_data.get("agent_type")))
         if event == "SessionStart":
             entries += _sweep(state, session_id)
-        if entries:
-            with open(USAGE_JSONL, "a", encoding="utf-8") as f:
-                for entry in entries:
-                    f.write(json.dumps(entry) + "\n")
         write_json_atomic(STATE_JSON, state)
 
     return {

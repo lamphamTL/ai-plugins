@@ -117,13 +117,15 @@ class LedgerHarness(unittest.TestCase):
         proc.stdin.close()
         return proc
 
-    def run_hook(self, payload):
+    def run_hook(self, payload, check=True):
         proc = self.spawn(payload)
         proc.wait(timeout=30)
         err = proc.stderr.read()
         proc.stdout.close()
         proc.stderr.close()
-        self.assertEqual(proc.returncode, 0, err)
+        if check:
+            self.assertEqual(proc.returncode, 0, err)
+        return proc.returncode
 
     # --- readers --------------------------------------------------------
 
@@ -488,6 +490,44 @@ class SessionStartSweepTests(LedgerHarness):
         commands = [h["command"] for group in config["hooks"]["SessionStart"]
                     for h in group["hooks"]]
         self.assertTrue(any("track-tokens.py" in c for c in commands))
+
+
+class FailureTests(LedgerHarness):
+    def test_a_hook_that_fails_to_save_state_logs_nothing_so_a_retry_cannot_double_log(self):
+        self.append(self.main, user_line("p1"), assistant_line("msg-1", output_tokens=1000))
+        state = self.usage_dir / "state.json"
+        state.mkdir(parents=True)  # saving state fails
+        self.assertNotEqual(self.run_hook(self.payload(), check=False), 0)
+        state.rmdir()
+
+        self.run_hook(self.payload())
+
+        self.assertEqual(len(self.entries()), 1)
+
+    def test_sweep_skips_malformed_lines_and_records_the_rest(self):
+        self.append(self.main, user_line("p1"), assistant_line("msg-1", output_tokens=1000))
+        self.run_hook(self.payload())  # also sets the sweep baseline
+        bad = self.project_dir / "sess-bad.jsonl"
+        broken = assistant_line("b-0", output_tokens=1000)
+        broken["timestamp"] = 12345
+        broken["message"]["model"] = None
+        weird = assistant_line("b-1", output_tokens=1000)
+        weird["message"]["usage"]["input_tokens"] = "lots"
+        self.append(bad, user_line("q1"), broken, weird, "not a dict", [1, 2],
+                    {"type": "assistant", "message": {"id": "b-2", "usage": "oops"}},
+                    assistant_line("b-3", output_tokens=1000))
+        new = self.project_dir / "sess-new.jsonl"
+
+        self.run_hook({**self.payload("SessionStart"), "session_id": "sess-new",
+                       "transcript_path": str(new)})
+        self.append(bad, assistant_line("b-4", ts="2026-12-30T10:09:00.000Z", output_tokens=1000))
+        self.run_hook({**self.payload("SessionStart"), "session_id": "sess-new",
+                       "transcript_path": str(new)})
+
+        by_session = {}
+        for e in self.entries():
+            by_session[e["session_id"]] = by_session.get(e["session_id"], 0) + e["tokens"]["output"]
+        self.assertEqual(by_session, {"sess-bad": 4000, SESSION: 1000})
 
 
 class ParallelHookTests(LedgerHarness):

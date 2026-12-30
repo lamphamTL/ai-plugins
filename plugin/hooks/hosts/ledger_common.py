@@ -38,6 +38,29 @@ def format_ts(ts: str) -> str:
         return now_iso()
 
 
+def text(value) -> str:
+    """A transcript field that should be a string; anything else reads as ''."""
+    return value if isinstance(value, str) else ""
+
+
+def count(value) -> int:
+    """A transcript token count; anything but a non-negative int reads as 0."""
+    return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else 0
+
+
+def commit(state_json: Path, state: dict, usage_jsonl: Path, entries) -> None:
+    """Save state, then append its entries to the log.
+
+    State goes first: if the hook dies in between, those entries are lost
+    rather than logged twice by the next hook, which would see them as unseen.
+    """
+    write_json_atomic(state_json, state)
+    if entries:
+        with open(usage_jsonl, "a", encoding="utf-8") as f:
+            for entry in entries:
+                f.write(json.dumps(entry) + "\n")
+
+
 def write_json_atomic(path: Path, doc) -> None:
     tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
     tmp.write_text(json.dumps(doc))
