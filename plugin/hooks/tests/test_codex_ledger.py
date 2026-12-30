@@ -172,6 +172,23 @@ class MainThreadTests(CodexHarness):
         self.assertEqual(entry["credits"], 75)
         self.assertEqual(entry["cost_usd"], 3.0)
 
+    def test_running_totals_follow_record_time_across_interleaved_models(self):
+        # 0.1M output: gpt-5.5 = 75 credits = $3; gpt-5.4 = 37.5 credits = $1.5.
+        self.append(self.main,
+                    record_line("resp-1", turn_id="turn-1", ts="2026-12-30T10:00:05.000Z",
+                                output_tokens=100_000),
+                    record_line("resp-2", turn_id="turn-2", model="gpt-5.4",
+                                ts="2026-12-30T10:00:15.000Z", output_tokens=100_000),
+                    record_line("resp-3", turn_id="turn-2", ts="2026-12-30T10:00:20.000Z",
+                                output_tokens=100_000))
+        self.run_hook(self.payload())
+
+        by_model = {e["model"]: e for e in self.entries()}
+        self.assertEqual(by_model["gpt-5.4"]["session_spend"], 4.5)
+        self.assertEqual(by_model[MODEL]["session_spend"], 7.5)
+        sess = self.state()["sessions"][SESSION]
+        self.assertEqual((sess["prompt_id"], sess["prompt_spend"]), ("turn-2", 4.5))
+
     def test_repeated_hook_records_nothing_new(self):
         self.append(self.main, record_line("resp-1", input_tokens=1_000_000))
         self.run_hook(self.payload())

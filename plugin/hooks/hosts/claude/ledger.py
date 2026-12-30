@@ -12,11 +12,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from ..ledger_common import apply as _apply
+from ..ledger_common import apply_in_order as _apply_in_order
 from ..ledger_common import commit as _commit
 from ..ledger_common import count as _count
 from ..ledger_common import text as _text
 from ..ledger_common import format_ts as _format_ts
-from ..ledger_common import group as _group
 from ..ledger_common import locked
 from ..ledger_common import now_iso as _now_iso
 from ..ledger_common import totals as _totals
@@ -362,12 +362,9 @@ def _record_session(state: dict, stdin_data: dict, project: str, wait: bool):
     prior_main_cache = sess["main_spend"] > 0
 
     entries = []
-    for group in _group(new):
-        last = max(group, key=lambda x: x.ts)
+    seen.update(m.key for m in new)
+    for group, last, running in _apply_in_order(sess, new):
         tokens = {k: sum(m.tokens[k] for m in group) for k in TOKEN_FIELDS}
-        for m in sorted(group, key=lambda x: x.ts):
-            _apply(sess, m)
-            seen.add(m.key)
         agent_id = last.agent_id
         agent_type = None
         if agent_id:
@@ -385,7 +382,7 @@ def _record_session(state: dict, stdin_data: dict, project: str, wait: bool):
             "agent_id":   agent_id,
             "agent_type": agent_type,
             "prompt_id":  last.prompt_id,
-            **_totals(sess),
+            **running,
         })
 
     if not seen and until is None:

@@ -244,6 +244,23 @@ class PromptTests(LedgerHarness):
         self.assertEqual(s["agents"], [])
 
 
+    def test_running_totals_follow_message_time_across_interleaved_models(self):
+        haiku = "claude-haiku-4-5"  # $5/M out
+        self.append(self.main, user_line("p1"),
+                    assistant_line("msg-1", ts="2026-12-30T10:00:05.000Z", output_tokens=1000),
+                    user_line("p2", ts="2026-12-30T10:00:10.000Z"),
+                    assistant_line("msg-2", ts="2026-12-30T10:00:15.000Z", output_tokens=1000,
+                                   model=haiku),
+                    assistant_line("msg-3", ts="2026-12-30T10:00:20.000Z", output_tokens=1000))
+        self.run_hook(self.payload())
+
+        by_model = {e["model"]: e for e in self.entries()}
+        self.assertEqual(by_model[haiku]["session_spend"], 0.02)
+        self.assertEqual(by_model[MODEL]["session_spend"], 0.035)
+        self.assertEqual(self.session_file()["prompt_id"], "p2")
+        self.assertEqual(self.session_file()["prompt_spend"], 0.02)
+
+
 class SubAgentTests(LedgerHarness):
     def test_stop_also_records_sub_agent_messages_so_far(self):
         self.write_meta("ag1", agent_type="Explore", description="find files")

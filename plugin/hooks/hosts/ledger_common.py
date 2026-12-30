@@ -96,3 +96,22 @@ def group(messages):
     for m in messages:
         groups.setdefault((m.agent_id, m.model, m.ts[:10]), []).append(m)
     return sorted(groups.values(), key=lambda g: max(x.ts for x in g))
+
+
+def apply_in_order(sess: dict, messages):
+    """Apply new messages to the running totals in time order, then group them.
+
+    Returns (group, its last message, running totals right after it) per
+    group, in group order. Applying group by group would interleave prompts
+    and reset `prompt_spend` wrongly when groups overlap in time.
+    """
+    order = sorted(messages, key=lambda m: m.ts)
+    pos = {id(m): i for i, m in enumerate(order)}
+    groups = group(messages)
+    last_at = {max(pos[id(m)] for m in g): gi for gi, g in enumerate(groups)}
+    snaps = {}
+    for i, m in enumerate(order):
+        apply(sess, m)
+        if i in last_at:
+            snaps[last_at[i]] = (order[i], totals(sess))
+    return [(g, *snaps[gi]) for gi, g in enumerate(groups)]

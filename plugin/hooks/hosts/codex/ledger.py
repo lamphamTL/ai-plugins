@@ -13,8 +13,8 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from ..ledger_common import (apply, commit, count, format_ts, group, locked, now_iso, text,
-                             totals, write_json_atomic)
+from ..ledger_common import (apply, apply_in_order, commit, count, format_ts, locked, now_iso, text,
+                             write_json_atomic)
 from .compute_spend import compute_spend
 from .model_pricing import STATE_JSON, USAGE_DIR, USAGE_JSONL
 
@@ -267,11 +267,8 @@ def _record_session(state, session_id, main, project, wait_for=None, hook_agent=
     prior_main = sess["main_spend"] > 0
 
     entries = []
-    for g in group(new):
-        last = max(g, key=lambda x: x.ts)
-        for r in sorted(g, key=lambda x: x.ts):
-            apply(sess, r)
-            seen.add(r.key)
+    seen.update(r.key for r in new)
+    for g, last, running in apply_in_order(sess, new):
         agent_id = last.agent_id
         a_type = None
         if agent_id:
@@ -289,7 +286,7 @@ def _record_session(state, session_id, main, project, wait_for=None, hook_agent=
             "agent_id":   agent_id,
             "agent_type": a_type,
             "prompt_id":  last.prompt_id,
-            **totals(sess),
+            **running,
         })
 
     if seen:
