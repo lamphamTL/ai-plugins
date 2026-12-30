@@ -11,7 +11,7 @@ Plugins for Claude Code and Codex CLI, plus a native macOS token usage widget.
 
 Token usage logging, live statusline, compaction tracking, git intent shortcuts.
 
-Hooks fire on `Stop`, `UserPromptSubmit`, `PreCompact`, and `PostCompact`. Each `Stop` appends an incremental JSONL entry to `~/.claude/token-usage/usage.jsonl` with timestamp, session ID, model, project name, per-type token deltas, and cost in USD.
+Hooks fire on `Stop`, `SubagentStop`, `Interrupt`, `UserPromptSubmit`, `PreCompact`, and `PostCompact`. Each recording hook scans the session's transcripts and appends one JSONL entry per new group of API messages to `~/.claude/token-usage/usage.jsonl` with timestamp, session ID, model, project name, token counts, cost in USD, and the session's running totals.
 
 ### Codex plugin
 

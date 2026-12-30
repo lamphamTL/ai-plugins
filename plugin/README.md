@@ -8,18 +8,18 @@ One plugin source shared by two installers: Claude Code reads `.claude-plugin/pl
 plugin/
 ├── .claude-plugin/plugin.json    # claude-assistant
 ├── .codex-plugin/plugin.json     # codex-assistant
-├── skills/                       # Claude-only skills (e.g. statusLine-wizard)
+├── skills/                       # Skills shared by both hosts (statusLine-wizard, spend placeholder)
 └── hooks/
     ├── claude.json               # Claude events, ${CLAUDE_PLUGIN_ROOT}
     ├── codex.json                # Codex events, ${PLUGIN_ROOT}
     ├── hosts/{claude,codex}/     # host-specific packages used by the drivers
     └── scripts/
-        ├── track-tokens.py       # Stop hook (both hosts)
+        ├── track-tokens.py       # spend recording hook (both hosts)
         ├── static-dispatch.py    # UserPromptSubmit (both hosts)
+        ├── spend-command.py      # UserPromptSubmit: /spend and $spend (both hosts)
         ├── pre-compact.py        # PreCompact (Claude only)
         ├── post-compact.py       # PostCompact (Claude only)
-        ├── statusline.py         # Claude statusline command
-        └── cleanup-state.py      # one-off state.json cleanup
+        └── statusline.py         # Claude statusline command
 ```
 
 Each `hooks.json` sets `INTENT_HOST=claude` or `INTENT_HOST=codex` on the script command so the shared driver imports the right `hosts/<host>/` package.
@@ -31,9 +31,9 @@ Each `hooks.json` sets `INTENT_HOST=claude` or `INTENT_HOST=codex` on the script
 **Availability**: Claude + Codex
 
 **Script:** `hooks/scripts/track-tokens.py`
-**Hook:** `Stop` (+ `SubagentStop` for Claude)
+**Hook:** `Stop` (+ `SubagentStop`, `Interrupt` and `SessionStart` for Claude; `SessionStart` also sweeps leftovers from other sessions)
 
-Claude → appends incremental JSONL entry to `~/.claude/token-usage/usage.jsonl`.
+Claude → records each API message once in `~/.claude/token-usage/usage.jsonl`, with the session's running totals, and mirrors the latest totals in `~/.claude/token-usage/sessions/<session_id>.json`.
 Codex → appends to `~/.codex/token-usage/usage.jsonl`. `tokens.input` is fresh non-cached input only; cached input is stored separately as `tokens.cache_read`.
 
 Rates per model: see `hooks/hosts/claude/model_pricing.py` (USD/million) and `hooks/hosts/codex/model_pricing.py` (credits/million).
@@ -46,8 +46,10 @@ Rates per model: see `hooks/hosts/claude/model_pricing.py` (USD/million) and `ho
 **Config:** `statusLine` in `~/.claude/settings.json`
 
 ```text
-[claude-sonnet-4-6] in:37(330529) out:4278 cache(r/w):293471/31058 ctx:0% cost:$0.2687
+[Sonnet 4.6] sid:<uuid> in:37(330529) out:4278 cache(r/w):293471/31058 hit:88% ctx:33%(330.5K) prompt $1.52 session $12.37 (including 2 agents $1.10)
 ```
+
+Spend comes from the session file (`~/.claude/token-usage/sessions/<session_id>.json`). `prompt` is the main thread's spend for the last prompt, `session` is the session's running spend, and the agent part appears only once sub-agent spend has been recorded. A session with no session file yet shows no spend segment.
 
 Wire via the bundled skill (idempotent):
 
@@ -57,7 +59,41 @@ Wire via the bundled skill (idempotent):
 
 Re-run after every plugin version bump — `settings.json` hardcodes the cached version path. `/statusLine-wizard status` reports state; `/statusLine-wizard uninstall` removes it. Source: `skills/statusLine-wizard/`.
 
-### 3. Compaction Analysis
+### 3. Spend Breakdown
+
+**Availability**: Claude + Codex
+
+**Script:** `hooks/scripts/spend-command.py <claude|codex>`
+**Hook:** `UserPromptSubmit` (next to the prompt dispatch)
+**Placeholder skill:** `skills/spend/`, shared by both hosts. Codex's implicit-invocation policy lives alongside it in `skills/spend/agents/openai.yaml`, which Claude never reads.
+
+Type the command on its own:
+
+| Host | Command |
+| :- | :- |
+| Claude Code | `/spend` or `/claude-assistant:spend` |
+| Codex | `$spend` or `$codex-assistant:spend` (the `$` picker inserts the second form) |
+
+The hook blocks the prompt and shows the breakdown from the host's session file (`~/.claude/token-usage/sessions/<session_id>.json` or `~/.codex/token-usage/sessions/<session_id>.json`, with the session id from the hook payload). A blocked prompt never reaches the model: the command costs nothing, adds nothing to the context window and doesn't change the prompt spend it reports.
+
+```text
+Session 3f2a… (ai-plugins)
+Last prompt  $1.52
+Main thread  $11.27
+Agents (2)   $1.10
+  Explore          find files       claude-sonnet-4-6  finished  $0.60
+  general-purpose  write the tests  claude-opus-4-5    running   $0.50 so far
+Session      $12.37
+```
+
+- Last prompt spend never includes sub-agents. A running agent shows only the spend recorded so far (`so far`). No per-prompt history.
+- The command with more text (`/spend last hour`) is blocked and shows only `/spend takes no instructions. Type /spend on its own.` (`$spend` in Codex). Codex expands a `$spend` mention anywhere in a prompt, so any Codex prompt naming it gets the warning.
+- A session with no session file yet shows `No spend recorded yet for this session.`
+- Every other prompt passes through untouched.
+- The skills exist only so each host lists the command. The model can't invoke them on its own (`disable-model-invocation: true` in Claude Code, `policy.allow_implicit_invocation: false` in `agents/openai.yaml` for Codex). If the hook isn't active, the skill tells the model to reply only `spend hook not active, reinstall the plugin`.
+- Codex uses `$spend` because its TUI rejects unknown `/` commands (`Unrecognized command '/spend'`) before hooks run.
+
+### 4. Compaction Analysis
 
 **Availability**: Claude only
 
@@ -66,7 +102,7 @@ Re-run after every plugin version bump — `settings.json` hardcodes the cached 
 
 Snapshots context before compaction, computes delta on next `Stop` via `~/.claude/compaction/*.json`.
 
-### 4. Prompt Dispatch
+### 5. Prompt Dispatch
 
 **Availability**: Claude + Codex
 
@@ -91,7 +127,7 @@ Config search order (project first):
 
 Rules match top-to-bottom; first wins. Matched prompt available as `INTENT_PROMPT` env var.
 
-### 5. Cache Hit Alert
+### 6. Cache Hit Alert
 
 **Availability**: Claude + Codex
 

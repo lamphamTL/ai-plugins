@@ -21,16 +21,15 @@ hit_pct  = int(cache_r * 100 / total_in) if total_in else 0
 
 session_id = data.get("session_id") or ""
 
-# Per-turn cost from track-tokens.py
-cost = 0.0
-last_turn_file = Path.home() / ".claude/token-usage/last-turn.json"
-if last_turn_file.exists():
+# Spend from the session file written by track-tokens.py. A session with
+# no file yet has no recorded spend, so the spend segment is left out.
+spend = None
+if session_id:
+    session_file = Path.home() / ".claude/token-usage/sessions" / f"{session_id}.json"
     try:
-        lt = json.loads(last_turn_file.read_text())
-        if lt.get("session_id") == session_id:
-            cost = lt.get("cost_usd", 0.0)
+        spend = json.loads(session_file.read_text())
     except Exception:
-        pass
+        spend = None
 
 RESET   = "\033[0m"
 BOLD    = "\033[1m"
@@ -43,8 +42,22 @@ RED     = "\033[31m"
 BLUE    = "\033[34m"
 
 ctx_color  = RED if ctx_pct >= 80 else (YELLOW if ctx_pct >= 50 else GREEN)
-cost_color = RED if cost >= 0.50  else (YELLOW if cost >= 0.10  else GREEN)
 hit_color  = GREEN if hit_pct >= 80 else (YELLOW if hit_pct >= 50 else RED)
+
+spend_info = ""
+if spend is not None:
+    prompt_spend  = float(spend.get("prompt_spend") or 0)
+    session_spend = float(spend.get("session_spend") or 0)
+    agent_count   = int(spend.get("agent_count") or 0)
+    agents_spend  = float(spend.get("agents_spend") or 0)
+    cost_color = RED if prompt_spend >= 0.50 else (YELLOW if prompt_spend >= 0.10 else GREEN)
+    spend_info = (
+        f" {cost_color}prompt{RESET} {WHITE}${prompt_spend:.2f}{RESET}"
+        f" {CYAN}session{RESET} {WHITE}${session_spend:.2f}{RESET}"
+    )
+    if agent_count:
+        noun = "agent" if agent_count == 1 else "agents"
+        spend_info += f" (including {WHITE}{agent_count}{RESET} {noun} {WHITE}${agents_spend:.2f}{RESET})"
 
 compact_info = ""
 compact_file = Path.home() / ".claude/compaction/result.json"
@@ -79,7 +92,7 @@ sys.stdout.write(
     f"{MAGENTA}out{RESET}:{WHITE}{out_tok}{RESET} "
     f"{CYAN}cache(r/w){RESET}:{WHITE}{cache_r}/{cache_w}{RESET} "
     f"{CYAN}hit{RESET}:{hit_color}{hit_pct}%{RESET} "
-    f"{ctx_color}ctx{RESET}:{WHITE}{ctx_pct}%{RESET}({WHITE}{fmt_tok(total_in)}{RESET}) "
-    f"{cost_color}cost{RESET}:{WHITE}${cost:.4f}{RESET}"
+    f"{ctx_color}ctx{RESET}:{WHITE}{ctx_pct}%{RESET}({WHITE}{fmt_tok(total_in)}{RESET})"
+    f"{spend_info}"
     f"{compact_info}\n"
 )

@@ -29,13 +29,14 @@ class CodexComputeSpendTests(unittest.TestCase):
             ("input", "ri", {"input": 1_000_000, "output": 0, "cache_read": 0, "reasoning": 0}),
             ("output", "ro", {"input": 0, "output": 1_000_000, "cache_read": 0, "reasoning": 0}),
             ("cache", "rc", {"input": 0, "output": 0, "cache_read": 1_000_000, "reasoning": 0}),
-            ("reasoning", "ro", {"input": 0, "output": 0, "cache_read": 0, "reasoning": 1_000_000}),
+            # Reasoning is already counted in output, so it adds nothing.
+            ("reasoning", None, {"input": 0, "output": 0, "cache_read": 0, "reasoning": 1_000_000}),
         ]
 
         for model, rates in EXPECTED_RATES.items():
             for bucket_name, rate_key, deltas in cases:
                 with self.subTest(model=model, bucket=bucket_name):
-                    expected_credits = rates[rate_key]
+                    expected_credits = rates[rate_key] if rate_key else 0
                     expected_cost = round(expected_credits * CREDIT_TO_USD, 6)
 
                     spend = compute_spend(model, deltas)
