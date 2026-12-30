@@ -2,6 +2,7 @@
 """Shared track-tokens driver. Host picked from sys.argv[1] ('claude' or 'codex')."""
 import importlib
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -31,31 +32,10 @@ if host not in HOSTS:
 cfg = HOSTS[host]
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
-def _load(name):
-    return getattr(importlib.import_module(f"{cfg['module']}.{name}"), name)
-
-prepare_data_source = _load("prepare_data_source")
-compute_spend       = _load("compute_spend")
-build_entry         = _load("build_entry")
-post_persist        = _load("post_persist")
-cache_hit_pct       = _load("cache_hit_pct")
-
-stdin_data = json.loads(sys.stdin.read())
-result = prepare_data_source(stdin_data)
-if result is None:
-    sys.exit(0)
-
-spend = compute_spend(result["model"], result["deltas"])
-entry = build_entry(result, spend)
-
-with open(cfg["usage_jsonl"], "a", encoding="utf-8") as f:
-    f.write(json.dumps(entry) + "\n")
-
-post_persist(entry, result)
-
-hit = cache_hit_pct(result)
-if hit is not None and hit < 90:
-    safe_project = result["project"].replace("\\", "\\\\").replace('"', '\\"')
+def _notify_low_cache_hit(hit, project):
+    if hit is None or hit >= 90 or os.environ.get("TOKEN_USAGE_NO_NOTIFY"):
+        return
+    safe_project = project.replace("\\", "\\\\").replace('"', '\\"')
     msg = f"Cache hit {hit}% in {safe_project}"
     subprocess.Popen(
         ["osascript", "-e",
@@ -63,3 +43,11 @@ if hit is not None and hit < 90:
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         start_new_session=True,
     )
+
+
+stdin_data = json.loads(sys.stdin.read())
+
+# Per-message ledger: records every unseen API message in the session.
+record_hook = importlib.import_module(f"{cfg['module']}.ledger").record_hook
+summary = record_hook(stdin_data)
+_notify_low_cache_hit(summary["cache_hit_pct"], summary["project"])

@@ -57,8 +57,9 @@ class CodexComputeSpendTests(unittest.TestCase):
         spend = codex_spend("gpt-6.1-terra", _codex_deltas(input=M, output=M, cache_read=M))
         self.assertEqual(spend, {"credits": 151.25, "cost_usd": 6.05})
 
-    def test_reasoning_billed_at_output_rate(self):
-        spend = codex_spend("gpt-6.1-terra", _codex_deltas(reasoning=M))
+    def test_reasoning_is_part_of_output_and_not_charged_again(self):
+        # Codex output_tokens already includes reasoning_output_tokens.
+        spend = codex_spend("gpt-6.1-terra", _codex_deltas(output=M, reasoning=M))
         self.assertEqual(spend["credits"], 125)
 
     def test_auto_review_uses_gpt_5_3_codex_rate(self):

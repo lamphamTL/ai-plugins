@@ -5,6 +5,7 @@
 set -euo pipefail
 
 APP_NAME="TokenUsageApp"
+BUNDLE_ID="com.lampham.tokenusage"
 BUNDLE="$APP_NAME.app"
 SRC_DIR="Sources/TokenUsageApp"
 BUILD_DIR=".build"
@@ -54,7 +55,7 @@ cat > "$BUNDLE/Contents/Info.plist" << PLIST
     <key>CFBundleExecutable</key>
     <string>TokenUsageApp</string>
     <key>CFBundleIdentifier</key>
-    <string>com.lampham.tokenusage</string>
+    <string>${BUNDLE_ID}</string>
     <key>CFBundleName</key>
     <string>Token Usage</string>
     <key>CFBundlePackageType</key>
@@ -78,6 +79,30 @@ PLIST
 echo "✓ Built $BUNDLE"
 
 if [[ "${1:-}" == "run" ]]; then
+  echo "→ Stopping any running copy of $APP_NAME..."
+  /usr/bin/osascript -l JavaScript - "$BUNDLE_ID" <<'JXA'
+function run(argv) {
+    ObjC.import('AppKit')
+
+    const runningApps = $.NSRunningApplication.runningApplicationsWithBundleIdentifier(argv[0])
+    const apps = []
+    for (let index = 0; index < Number(runningApps.count); index++) {
+        const app = runningApps.objectAtIndex(index)
+        apps.push(app)
+        app.terminate
+    }
+
+    const deadline = Date.now() + 5000
+    while (apps.some(app => !app.isTerminated)) {
+        if (Date.now() >= deadline) {
+            throw new Error('Timed out waiting for the running app to quit.')
+        }
+        // AppKit updates running-application state through the main run loop.
+        $.NSRunLoop.currentRunLoop.runUntilDate($.NSDate.dateWithTimeIntervalSinceNow(0.1))
+    }
+}
+JXA
+
   echo "→ Launching..."
-  open "$BUNDLE"
+  open -n "$BUNDLE"
 fi
