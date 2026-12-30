@@ -8,10 +8,14 @@ See docs/adr/adr-spend-recording.md.
 """
 import json
 import time
-from datetime import datetime, timezone
+from datetime import datetime
 from pathlib import Path
 
+from ..ledger_common import PRUNE_AFTER
+from ..ledger_common import after_seen_until as _after_seen_until
 from ..ledger_common import apply as _apply
+from ..ledger_common import parse_ts as _parse_ts
+from ..ledger_common import prune_sessions as _prune_sessions
 from ..ledger_common import apply_in_order as _apply_in_order
 from ..ledger_common import commit as _commit
 from ..ledger_common import count as _count
@@ -28,7 +32,6 @@ STATE_VERSION = 2
 SESSIONS_DIR = USAGE_DIR / "sessions"
 LOCK_FILE = USAGE_DIR / "state.lock"
 PROJECTS_DIR = Path.home() / ".claude" / "projects"
-PRUNE_AFTER = 7 * 86400  # seconds
 TOKEN_FIELDS = ("input", "output", "cache_write_5m", "cache_write_1h", "cache_read")
 # Claude Code can fire Stop before the final message reaches the transcript.
 RETRY_DELAYS = (0.1, 0.15, 0.2, 0.25)
@@ -288,10 +291,8 @@ def _scan(stdin_data):
     return files, {agent_id: read_messages(p, agent_id) for agent_id, p in files.items()}
 
 
-def _drop_before(messages_by_file: dict, until: float) -> dict:
-    """Messages after `until`; ones without a usable time count as recorded."""
-    return {a: [m for m in msgs if (_parse_ts(m.ts) or 0.0) > until]
-            for a, msgs in messages_by_file.items()}
+def _drop_before(messages_by_file: dict, sess: dict) -> dict:
+    return {a: _after_seen_until(sess, msgs) for a, msgs in messages_by_file.items()}
 
 
 def _drop_unfinished(messages_by_file: dict, running) -> dict:
@@ -369,7 +370,7 @@ def _record_session(state: dict, stdin_data: dict, project: str, wait: bool):
     until = _parse_ts(sess.get("seen_until"))
     if until is not None:
         # Pruned session: everything up to `seen_until` was already recorded.
-        messages_by_file = _drop_before(messages_by_file, until)
+        messages_by_file = _drop_before(messages_by_file, sess)
 
     # The hook's own transcript may not be flushed yet; wait briefly for it.
     for delay in RETRY_DELAYS if wait else ():
@@ -378,7 +379,7 @@ def _record_session(state: dict, stdin_data: dict, project: str, wait: bool):
         time.sleep(delay)
         files, messages_by_file = _scan(stdin_data)
         if until is not None:
-            messages_by_file = _drop_before(messages_by_file, until)
+            messages_by_file = _drop_before(messages_by_file, sess)
 
     metas = {a: _read_meta(p) for a, p in files.items() if a is not None}
     running = {a for a in metas if not _is_finished(metas[a], a, hook_agent, sess)}
@@ -501,40 +502,23 @@ def _find_transcript(session_id: str, sess: dict):
 
 
 def _prune_state(state: dict, cutoff: float) -> None:
-    """Keep state from growing with every session ever seen.
+    """Prune idle and deleted sessions; see ledger_common.prune_sessions.
 
-    A session whose transcripts haven't changed since `cutoff` swaps its
-    `seen` keys for `seen_until`, the latest recorded message time. Transcripts
-    are append-only, so if the session is resumed every message up to that time
-    is already recorded; its running totals are kept so the resumed session
-    continues them. A session whose main transcript is gone (Claude Code
-    deletes old transcripts) can't be resumed and is dropped entirely.
+    Claude Code deletes old transcripts, so a session whose main transcript
+    is gone is dropped.
     """
-    for session_id, sess in list(state["sessions"].items()):
+    def locate(session_id, sess):
         main = _find_transcript(session_id, sess)
         if main is None:
-            del state["sessions"][session_id]
-            continue
+            return None
         sess["transcript"] = str(main)
-        if not sess["seen"] or _transcripts_mtime(main) >= cutoff:
-            continue
-        seen = set(sess["seen"])
-        _, messages_by_file = _scan({"session_id": session_id, "transcript_path": str(main)})
-        times = [_parse_ts(m.ts) for msgs in messages_by_file.values() for m in msgs
-                 if m.key in seen]
-        until = max([t for t in times if t is not None] + [_parse_ts(sess.get("seen_until"))
-                                                          or 0.0])
-        sess["seen_until"] = datetime.fromtimestamp(until, timezone.utc).isoformat()
-        sess["seen"] = []
 
+        def scan():
+            _, by_file = _scan({"session_id": session_id, "transcript_path": str(main)})
+            return [m for msgs in by_file.values() for m in msgs]
+        return _transcripts_mtime(main), scan
 
-def _parse_ts(ts):
-    if not ts or not isinstance(ts, str):
-        return None
-    try:
-        return datetime.fromisoformat(ts.replace("Z", "+00:00")).timestamp()
-    except ValueError:
-        return None
+    _prune_sessions(state, cutoff, locate)
 
 
 def _prune_session_files(cutoff: float) -> None:

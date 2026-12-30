@@ -38,6 +38,61 @@ def format_ts(ts: str) -> str:
         return now_iso()
 
 
+PRUNE_AFTER = 7 * 86400  # seconds
+
+
+def parse_ts(ts):
+    """Epoch seconds for an ISO timestamp, or None if it isn't one."""
+    if not ts or not isinstance(ts, str):
+        return None
+    try:
+        return datetime.fromisoformat(ts.replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return None
+
+
+def after_seen_until(sess: dict, messages):
+    """Messages newer than a pruned session's `seen_until`.
+
+    Messages without a usable time count as recorded. Sessions that were
+    never pruned keep every message.
+    """
+    until = parse_ts(sess.get("seen_until"))
+    if until is None:
+        return list(messages)
+    return [m for m in messages if (parse_ts(m.ts) or 0.0) > until]
+
+
+def prune_sessions(state: dict, cutoff: float, locate) -> None:
+    """Keep state from growing with every session ever seen.
+
+    `locate(session_id, sess)` returns None when the session's main transcript
+    is gone (it can't be resumed, so it is dropped), else `(mtime, scan)`:
+    the latest change to any of its transcripts and a function returning all
+    its messages. A session idle since `cutoff` swaps its `seen` keys for
+    `seen_until`, the latest recorded message time. Transcripts are
+    append-only, so on resume everything up to that time is already recorded;
+    the running totals are kept so the resumed session continues them. If no
+    recorded message has a usable time, `seen` is kept: a `seen_until` of
+    zero would re-record everything on resume.
+    """
+    for session_id, sess in list(state["sessions"].items()):
+        found = locate(session_id, sess)
+        if found is None:
+            del state["sessions"][session_id]
+            continue
+        mtime, scan = found
+        if not sess.get("seen") or mtime >= cutoff:
+            continue
+        seen = set(sess["seen"])
+        times = [parse_ts(m.ts) for m in scan() if m.key in seen]
+        times = [t for t in times + [parse_ts(sess.get("seen_until"))] if t is not None]
+        if not times:
+            continue
+        sess["seen_until"] = datetime.fromtimestamp(max(times), timezone.utc).isoformat()
+        sess["seen"] = []
+
+
 def text(value) -> str:
     """A transcript field that should be a string; anything else reads as ''."""
     return value if isinstance(value, str) else ""

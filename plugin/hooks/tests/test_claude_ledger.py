@@ -552,6 +552,21 @@ class SessionStartSweepTests(LedgerHarness):
         self.assertEqual(entries[-1]["session_spend"], 0.06)
         self.assertEqual(entries[-1]["agents_spend"], 0.015)
 
+    def test_idle_session_whose_recorded_messages_cant_be_found_keeps_its_seen_keys(self):
+        # The only recorded messages live in a transcript the prune scan can't see.
+        elsewhere = self.home / "elsewhere" / "agent-ag2.jsonl"
+        self.append(self.main, user_line("p1"))
+        self.append(elsewhere, user_line("p1"), assistant_line("sub-1", output_tokens=1000))
+        stop = self.payload("SubagentStop", agent_id="ag2", agent_type="Plan",
+                            agent_transcript_path=str(elsewhere))
+        self.run_hook(stop)
+        self.age(self.main, 8)
+
+        self.run_hook(self.other_payload())
+        self.run_hook(stop)
+
+        self.assertEqual(len([e for e in self.entries() if e["session_id"] == SESSION]), 1)
+
     def test_recently_active_session_state_is_kept(self):
         self.append(self.main, user_line("p1"), assistant_line("msg-1", output_tokens=1000))
         self.run_hook(self.payload())
