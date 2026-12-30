@@ -169,20 +169,45 @@ def read_messages(path: Path, agent_id):
     return messages
 
 
+def _file_agent_id(path: Path) -> str:
+    return path.stem[len("agent-"):]
+
+
+def _payload_agent_id(stdin_data: dict):
+    """The hook agent's id, keyed like the sub-agent folder scan when possible.
+
+    A payload transcript named `agent-<id>.jsonl` is keyed `<id>`, the same
+    key the scan of `<session>/subagents` gives it, so it isn't read twice.
+    """
+    agent_id, agent_path = stdin_data.get("agent_id"), stdin_data.get("agent_transcript_path")
+    if agent_id and agent_path:
+        path = Path(agent_path)
+        if path.name.startswith("agent-") and path.suffix == ".jsonl":
+            return _file_agent_id(path)
+    return agent_id
+
+
 def session_transcripts(stdin_data: dict):
     """(agent_id, path) for the main transcript and every sub-agent transcript."""
-    files = {}
+    files, resolved = {}, set()
+
+    def add(agent_id, path):
+        real = path.resolve()
+        if real not in resolved:
+            resolved.add(real)
+            files[agent_id] = path
+
     main = stdin_data.get("transcript_path")
     if main:
         main = Path(main)
-        files[None] = main
+        add(None, main)
         sub_dir = main.with_suffix("") / "subagents"
         if sub_dir.is_dir():
             for p in sorted(sub_dir.rglob("agent-*.jsonl")):
-                files[p.stem[len("agent-"):]] = p
-    agent_id, agent_path = stdin_data.get("agent_id"), stdin_data.get("agent_transcript_path")
-    if agent_id and agent_path:
-        files[agent_id] = Path(agent_path)
+                add(_file_agent_id(p), p)
+    agent_path = stdin_data.get("agent_transcript_path")
+    if stdin_data.get("agent_id") and agent_path:
+        add(_payload_agent_id(stdin_data), Path(agent_path))
     return files
 
 
@@ -290,7 +315,7 @@ def _has_unseen(messages_by_file, agent_id, seen) -> bool:
 
 def _hook_agent(stdin_data):
     if stdin_data.get("hook_event_name") == "SubagentStop" or stdin_data.get("agent_id"):
-        return stdin_data.get("agent_id")
+        return _payload_agent_id(stdin_data)
     return None
 
 
@@ -358,7 +383,13 @@ def _record_session(state: dict, stdin_data: dict, project: str, wait: bool):
     metas = {a: _read_meta(p) for a, p in files.items() if a is not None}
     running = {a for a in metas if not _is_finished(metas[a], a, hook_agent, sess)}
     messages_by_file = _drop_unfinished(messages_by_file, running)
-    new = [m for msgs in messages_by_file.values() for m in msgs if m.key not in seen]
+    new, keys = [], set()
+    for msgs in messages_by_file.values():
+        for m in msgs:
+            # A message copied into two transcripts is still one API call.
+            if m.key not in seen and m.key not in keys:
+                keys.add(m.key)
+                new.append(m)
     prior_main_cache = sess["main_spend"] > 0
 
     entries = []
@@ -371,8 +402,7 @@ def _record_session(state: dict, stdin_data: dict, project: str, wait: bool):
             agent = sess["agents"][agent_id]
             # Later hooks may not know the type; keep the one already stored.
             agent_type = (metas.get(agent_id, {}).get("agentType")
-                          or (stdin_data.get("agent_type")
-                              if agent_id == stdin_data.get("agent_id") else None)
+                          or (stdin_data.get("agent_type") if agent_id == hook_agent else None)
                           or agent.get("agent_type"))
             agent["agent_type"] = agent_type
         entries.append({

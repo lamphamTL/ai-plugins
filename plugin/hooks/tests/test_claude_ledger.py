@@ -350,6 +350,28 @@ class SubAgentTests(LedgerHarness):
         self.assertEqual([e["agent_type"] for e in self.entries()], ["Plan", "Plan"])
         self.assertEqual(self.session_file()["agents"][0]["agent_type"], "Plan")
 
+    def test_a_message_in_two_transcripts_is_recorded_once(self):
+        self.write_meta("ag1")
+        line = assistant_line("msg-1", output_tokens=1000)
+        self.append(self.main, user_line("p1"), line)
+        self.append(self.agent_path("ag1"), user_line("p1"), line)
+        self.run_hook(self.payload())
+        self.assertEqual(sum(e["tokens"]["output"] for e in self.entries()), 1000)
+
+    def test_payload_agent_transcript_is_keyed_like_the_folder_scan(self):
+        # The payload names the same file the sub-agent folder scan finds.
+        self.append(self.main, user_line("p1"))
+        self.append(self.agent_path("ag1"), user_line("p1"),
+                    assistant_line("sub-1", output_tokens=1000))
+        odd_path = self.project_dir / SESSION / "subagents" / ".." / "subagents" / "agent-ag1.jsonl"
+        self.run_hook(self.payload("SubagentStop", agent_id="ag1-x", agent_type="Plan",
+                                   agent_transcript_path=str(odd_path)))
+
+        [entry] = self.entries()
+        self.assertEqual((entry["agent_id"], entry["agent_type"]), ("ag1", "Plan"))
+        [agent] = self.session_file()["agents"]
+        self.assertEqual((agent["agent_id"], agent["status"]), ("ag1", "finished"))
+
     def test_subagent_stop_uses_agent_transcript_path_from_payload(self):
         # A transcript outside the session folder is found only through the payload.
         elsewhere = self.home / "elsewhere" / "agent-ag2.jsonl"
