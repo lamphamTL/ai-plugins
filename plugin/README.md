@@ -8,7 +8,8 @@ One plugin source shared by two installers: Claude Code reads `.claude-plugin/pl
 plugin/
 ├── .claude-plugin/plugin.json    # claude-assistant
 ├── .codex-plugin/plugin.json     # codex-assistant
-├── skills/                       # Claude-only skills (statusLine-wizard, spend)
+├── skills/                       # Claude skills (statusLine-wizard, spend placeholder)
+├── codex-skills/                 # Codex skills (spend placeholder), via the Codex manifest's "skills"
 └── hooks/
     ├── claude.json               # Claude events, ${CLAUDE_PLUGIN_ROOT}
     ├── codex.json                # Codex events, ${PLUGIN_ROOT}
@@ -16,6 +17,7 @@ plugin/
     └── scripts/
         ├── track-tokens.py       # spend recording hook (both hosts)
         ├── static-dispatch.py    # UserPromptSubmit (both hosts)
+        ├── spend-command.py      # UserPromptSubmit: /spend and $spend (both hosts)
         ├── pre-compact.py        # PreCompact (Claude only)
         ├── post-compact.py       # PostCompact (Claude only)
         └── statusline.py         # Claude statusline command
@@ -60,13 +62,20 @@ Re-run after every plugin version bump — `settings.json` hardcodes the cached 
 
 ### 3. Spend Breakdown
 
-**Availability**: Claude only
+**Availability**: Claude + Codex
 
-**Skill:** `skills/spend/` (`spend.py` reads `~/.claude/token-usage/sessions/<session_id>.json`)
+**Script:** `hooks/scripts/spend-command.py <claude|codex>`
+**Hook:** `UserPromptSubmit` (next to the prompt dispatch)
+**Placeholder skills:** `skills/spend/` (Claude) and `codex-skills/spend/` (Codex)
 
-```
-/claude-assistant:spend
-```
+Type the command on its own:
+
+| Host | Command |
+| :- | :- |
+| Claude Code | `/spend` or `/claude-assistant:spend` |
+| Codex | `$spend` or `$codex-assistant:spend` (the `$` picker inserts the second form) |
+
+The hook blocks the prompt and shows the breakdown from the host's session file (`~/.claude/token-usage/sessions/<session_id>.json` or `~/.codex/token-usage/sessions/<session_id>.json`, with the session id from the hook payload). A blocked prompt never reaches the model: the command costs nothing, adds nothing to the context window and doesn't change the prompt spend it reports.
 
 ```text
 Session 3f2a… (ai-plugins)
@@ -78,7 +87,12 @@ Agents (2)   $1.10
 Session      $12.37
 ```
 
-Last prompt spend never includes sub-agents. A running agent shows only the spend recorded so far (`so far`). The session comes from `${CLAUDE_SESSION_ID}`; without it, the most recently updated session file for the current project is used. No per-prompt history.
+- Last prompt spend never includes sub-agents. A running agent shows only the spend recorded so far (`so far`). No per-prompt history.
+- The command with more text (`/spend last hour`) is blocked and shows only `/spend takes no instructions. Type /spend on its own.` (`$spend` in Codex). Codex expands a `$spend` mention anywhere in a prompt, so any Codex prompt naming it gets the warning.
+- A session with no session file yet shows `No spend recorded yet for this session.`
+- Every other prompt passes through untouched.
+- The skills exist only so each host lists the command. The model can't invoke them on its own (`disable-model-invocation: true` in Claude Code, `policy.allow_implicit_invocation: false` in `agents/openai.yaml` for Codex). If the hook isn't active, the skill tells the model to reply only `spend hook not active, reinstall the plugin`.
+- Codex uses `$spend` because its TUI rejects unknown `/` commands (`Unrecognized command '/spend'`) before hooks run.
 
 ### 4. Compaction Analysis
 

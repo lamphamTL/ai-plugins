@@ -12,6 +12,7 @@
     "productivity"
   ],
   "hooks": "./hooks/codex.json",
+  "skills": "./codex-skills/",
   "interface": {
     "displayName": "Codex Assistant",
     "shortDescription": "Token tracking and git shortcuts for Codex",

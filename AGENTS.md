@@ -104,8 +104,12 @@ Written by `plugin/hooks/scripts/track-tokens.py` (ledger in `plugin/hooks/hosts
 - `tokens.input` is fresh non-cached input only; cached input is stored separately as `tokens.cache_read`.
 - `tokens.reasoning` is informational: Codex `output_tokens` already includes reasoning, so reasoning is charged once, as part of output.
 - Old-format state (per-session cumulative totals) is migrated on the session's next hook: the main-thread records those totals cover are marked seen. Sub-agent and auto-review records were never logged, so they are recorded then.
-- No Codex status line.
+- No Codex status line. `$spend` shows the session file as a breakdown (see below).
 - Cost rates per model (credits/million, converted to USD): see `plugin/hooks/hosts/codex/model_pricing.py`.
+
+### Spend command
+
+`plugin/hooks/scripts/spend-command.py <claude|codex>` runs on `UserPromptSubmit` in both hosts. A prompt that is exactly the command (`/spend` or `/claude-assistant:spend` in Claude Code, `$spend` or `$codex-assistant:spend` in Codex) is blocked, and the host's session file is shown as a breakdown. The command with more text is blocked with a warning; every other prompt passes through. A blocked prompt makes no model call, and the block `reason` is shown to the user but not added to the model's context (checked in Claude Code 2.1.352 and the Codex 0.180.0 TUI). The `spend` skills (`plugin/skills/spend/`, `plugin/codex-skills/spend/`) are placeholders so each host lists the command; the model can't invoke them on its own.
 
 ## Token usage widget
 
