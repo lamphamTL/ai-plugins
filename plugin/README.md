@@ -18,8 +18,7 @@ plugin/
         ├── static-dispatch.py    # UserPromptSubmit (both hosts)
         ├── pre-compact.py        # PreCompact (Claude only)
         ├── post-compact.py       # PostCompact (Claude only)
-        ├── statusline.py         # Claude statusline command
-        └── cleanup-state.py      # one-off state.json cleanup
+        └── statusline.py         # Claude statusline command
 ```
 
 Each `hooks.json` sets `INTENT_HOST=claude` or `INTENT_HOST=codex` on the script command so the shared driver imports the right `hosts/<host>/` package.
