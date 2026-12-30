@@ -109,7 +109,7 @@ Written by `plugin/hooks/scripts/track-tokens.py` (ledger in `plugin/hooks/hosts
 
 ### Spend command
 
-`plugin/hooks/scripts/spend-command.py <claude|codex>` runs on `UserPromptSubmit` in both hosts. A prompt that is exactly the command (`/spend` or `/claude-assistant:spend` in Claude Code, `$spend` or `$codex-assistant:spend` in Codex) is blocked, and the host's session file is shown as a breakdown. The command with more text is blocked with a warning; every other prompt passes through. A blocked prompt makes no model call, and the block `reason` is shown to the user but not added to the model's context (checked in Claude Code 2.1.352 and the Codex 0.180.0 TUI). The `spend` skills (`plugin/skills/spend/`, `plugin/codex-skills/spend/`) are placeholders so each host lists the command; the model can't invoke them on its own.
+`plugin/hooks/scripts/spend-command.py <claude|codex>` runs on `UserPromptSubmit` in both hosts. A prompt that is exactly the command (`/spend` or `/claude-assistant:spend` in Claude Code, `$spend` or `$codex-assistant:spend` in Codex) is blocked, and the host's session file is shown as a breakdown. The command with more text is blocked with a warning; every other prompt passes through. A blocked prompt makes no model call, and the block `reason` is shown to the user but not added to the model's context (checked in Claude Code 2.1.352 and the Codex 0.180.0 TUI). The `spend` skill (`plugin/skills/spend/`, shared by both hosts) is a placeholder so each host lists the command; the model can't invoke it on its own. Codex's implicit-invocation policy lives alongside it in `plugin/skills/spend/agents/openai.yaml`, which Claude never reads.
 
 ## Token usage widget
 

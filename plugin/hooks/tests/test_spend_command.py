@@ -167,24 +167,21 @@ class SpendCommand(unittest.TestCase):
             "hookEventName": "UserPromptSubmit", "suppressOriginalPrompt": True,
         })
 
-    def test_placeholder_skills_exist_and_the_model_cannot_invoke_them(self):
+    def test_placeholder_skill_exists_and_the_model_cannot_invoke_it(self):
         fallback = "Reply only: spend hook not active, reinstall the plugin."
-        claude_skill = (PLUGIN / "skills" / "spend" / "SKILL.md").read_text()
-        self.assertIn("\nname: spend\n", claude_skill)
-        self.assertIn("\ndisable-model-invocation: true\n", claude_skill)
-        self.assertTrue(claude_skill.rstrip().endswith(fallback))
+        skill_dir = PLUGIN / "skills" / "spend"
+        skill = (skill_dir / "SKILL.md").read_text()
+        self.assertIn("\nname: spend\n", skill)
+        self.assertIn("\ndisable-model-invocation: true\n", skill)
+        self.assertTrue(skill.rstrip().endswith(fallback))
 
+        # Codex's own implicit-invocation policy lives alongside it; Claude never reads it.
         manifest = json.loads((PLUGIN / ".codex-plugin" / "plugin.json").read_text())
-        codex_dir = PLUGIN / manifest["skills"] / "spend"
-        codex_skill = (codex_dir / "SKILL.md").read_text()
-        self.assertIn("\nname: spend\n", codex_skill)
-        self.assertTrue(codex_skill.rstrip().endswith(fallback))
+        self.assertNotIn("skills", manifest)
         self.assertEqual(
-            (codex_dir / "agents" / "openai.yaml").read_text(),
+            (skill_dir / "agents" / "openai.yaml").read_text(),
             "policy:\n  allow_implicit_invocation: false\n",
         )
-        # Codex skills are separate from the Claude-only ones.
-        self.assertNotEqual(codex_dir.parent.resolve(), (PLUGIN / "skills").resolve())
 
     def test_no_session_file(self):
         self.assert_blocked("claude", "/spend", "No spend recorded yet for this session.")

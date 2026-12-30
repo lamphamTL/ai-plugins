@@ -8,8 +8,7 @@ One plugin source shared by two installers: Claude Code reads `.claude-plugin/pl
 plugin/
 ├── .claude-plugin/plugin.json    # claude-assistant
 ├── .codex-plugin/plugin.json     # codex-assistant
-├── skills/                       # Claude skills (statusLine-wizard, spend placeholder)
-├── codex-skills/                 # Codex skills (spend placeholder), via the Codex manifest's "skills"
+├── skills/                       # Skills shared by both hosts (statusLine-wizard, spend placeholder)
 └── hooks/
     ├── claude.json               # Claude events, ${CLAUDE_PLUGIN_ROOT}
     ├── codex.json                # Codex events, ${PLUGIN_ROOT}
@@ -66,7 +65,7 @@ Re-run after every plugin version bump — `settings.json` hardcodes the cached 
 
 **Script:** `hooks/scripts/spend-command.py <claude|codex>`
 **Hook:** `UserPromptSubmit` (next to the prompt dispatch)
-**Placeholder skills:** `skills/spend/` (Claude) and `codex-skills/spend/` (Codex)
+**Placeholder skill:** `skills/spend/`, shared by both hosts. Codex's implicit-invocation policy lives alongside it in `skills/spend/agents/openai.yaml`, which Claude never reads.
 
 Type the command on its own:
 
