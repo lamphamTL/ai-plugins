@@ -7,10 +7,11 @@ Plugins for Claude Code and Codex CLI, plus a native macOS token usage widget.
 
 ### Claude
 
-Written by `plugin/hooks/scripts/track-tokens.py` (host package `plugin/hooks/hosts/claude/`) on every `Stop` event.
+Written by `plugin/hooks/scripts/track-tokens.py` (ledger in `plugin/hooks/hosts/claude/ledger.py`) on every `Stop`, `SubagentStop` and `Interrupt` event.
 
 **Location:** `~/.claude/token-usage/usage.jsonl`
-**State file:** `~/.claude/token-usage/state.json` (per-session cumulative totals for delta computation)
+**State file:** `~/.claude/token-usage/state.json` (per session: the messages already recorded and the running totals; locked via `state.lock`)
+**Session file:** `~/.claude/token-usage/sessions/<session_id>.json` (the session's latest totals, overwritten on every hook that records)
 
 ```json
 {
@@ -18,16 +19,48 @@ Written by `plugin/hooks/scripts/track-tokens.py` (host package `plugin/hooks/ho
   "session_id": "uuid",
   "model": "claude-sonnet-4-6",
   "project": "ai-plugins",
-  "tokens": { "input": 45, "output": 1823, "cache_write": 8420, "cache_read": 112074 },
+  "tokens": { "input": 45, "output": 1823, "cache_write_5m": 0, "cache_write_1h": 8420, "cache_read": 112074 },
   "cost_usd": 0.048312,
-  "isSubAgent": false
+  "isSubAgent": false,
+  "agent_id": null,
+  "agent_type": null,
+  "prompt_id": "uuid",
+  "session_spend": 3.512,
+  "agents_spend": 1.1,
+  "agent_count": 2
 }
 ```
 
+- Spend is recorded **once per API message** (`message.id` + `requestId`). Every recording hook scans the session's main transcript and all sub-agent transcripts (`<session>/subagents/agent-*.jsonl`) and records only messages it hasn't seen before, so repeated or parallel hooks can't double-count. See `docs/adr/adr-spend-recording.md`.
+- One entry per (session, agent, model, UTC day) group of new messages. `ts` is the group's last message time, so a hook spanning midnight UTC writes one entry per day. A hook with nothing new writes nothing.
 - `project` is the **basename** of `cwd`, with worktree paths (`/.claude/worktrees/<name>`) resolved to the parent project name.
-- Values are **incremental deltas** per Stop event, not cumulative session totals.
-- Usage is counted once per API message, deduplicated on `message.id` + `requestId`. Claude Code repeats the same usage on every content-block line of a transcript.
+- `prompt_id` is the transcript's `promptId` of the user message that started the prompt (or that message's `uuid` in transcripts without `promptId`).
+- `session_spend`, `agents_spend` and `agent_count` are the session's running totals after this entry, so readers only need the latest entry.
+- About 6% of Claude Code's own cost total comes from requests that never reach a transcript; they are not recorded.
 - Cost rates per model (USD/million): see `plugin/hooks/hosts/claude/model_pricing.py`. Enterprise usage is billed at these standard API rates.
+- Set `TOKEN_USAGE_NO_NOTIFY=1` to turn off the low-cache-hit notification.
+
+Session file:
+
+```json
+{
+  "session_id": "uuid",
+  "project": "ai-plugins",
+  "updated": "2026-05-07T10:00:00Z",
+  "prompt_id": "uuid",
+  "prompt_spend": 1.52,
+  "main_spend": 11.27,
+  "session_spend": 12.37,
+  "agents_spend": 1.1,
+  "agent_count": 2,
+  "agents": [
+    { "agent_id": "a1b2", "agent_type": "Explore", "description": "find files",
+      "model": "claude-sonnet-4-6", "status": "finished", "spend": 0.6 }
+  ]
+}
+```
+
+`prompt_spend` is the main thread's spend for the last prompt and never includes sub-agent spend. Agent `status` is `running` or `finished` (from the sub-agent's `.meta.json`, or its `SubagentStop`).
 
 ### Codex
 
