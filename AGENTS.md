@@ -97,7 +97,7 @@ Written by `plugin/hooks/scripts/track-tokens.py` (ledger in `plugin/hooks/hosts
 - Grouping, dating, `prompt_id` and running totals follow the Claude rules above. `prompt_id` is the record's `root_turn_id`, so a sub-agent's spend carries the parent prompt's id.
 - A record without a model is priced with its turn's `turn_context` model.
 - `tokens.input` is fresh non-cached input only; cached input is stored separately as `tokens.cache_read`.
-- Reasoning tokens billed at output rate.
+- `tokens.reasoning` is informational: Codex `output_tokens` already includes reasoning, so reasoning is charged once, as part of output.
 - Old-format state (per-session cumulative totals) is migrated on the session's next hook: the main-thread records those totals cover are marked seen. Sub-agent and auto-review records were never logged, so they are recorded then.
 - No Codex session file, status line or spend command.
 - Cost rates per model (credits/million, converted to USD): see `plugin/hooks/hosts/codex/model_pricing.py`.

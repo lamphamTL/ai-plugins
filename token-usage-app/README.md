@@ -90,10 +90,10 @@ The OpenAI API does not return a spend value, so cost is **approximated** from t
 1. **Credit rate card** ([help.openai.com/en/articles/20001106-codex-rate-card](https://help.openai.com/en/articles/20001106-codex-rate-card)) — credits consumed per million tokens per model.
 2. **Credit-to-USD rate** — derived from the assumed plan: **1000 credits/week hard cap** on a **$200/month subscription** ($46.15/week ÷ 1000 credits = **$0.04/credit**). This ratio is confirmed by cross-checking against the published API token prices, which align exactly (e.g. gpt-5.6 Sol input: 125 credits/M × $0.04 = $5.00/M).
 
-Formula (reasoning tokens billed at output rate):
+Formula (`output` already includes reasoning tokens, so reasoning is not charged again):
 
 ```
-credits  = (fresh_input × rate_in + (output + reasoning) × rate_out + cache_read × rate_cache) / 1,000,000
+credits  = (fresh_input × rate_in + output × rate_out + cache_read × rate_cache) / 1,000,000
 cost_usd = credits × 0.04
 
 # Example — gpt-5.5, values from the JSON above:

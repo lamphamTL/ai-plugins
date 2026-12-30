@@ -15,7 +15,7 @@ from pathlib import Path
 TRACKER = Path(__file__).resolve().parents[1] / "scripts" / "track-tokens.py"
 SESSION = "01a30000-0000-7000-8000-000000000001"
 DAY = "2026/12/30"
-# gpt-5.5: 125 credits in, 750 out/reasoning, 12.5 cached read; 1 credit = $0.04.
+# gpt-5.5: 125 credits in, 750 out (reasoning included), 12.5 cached read; 1 credit = $0.04.
 MODEL = "gpt-5.5"
 
 
@@ -157,6 +157,15 @@ class MainThreadTests(CodexHarness):
         self.assertEqual(e["session_spend"], 8.1)
         self.assertEqual(e["agents_spend"], 0)
         self.assertEqual(e["agent_count"], 0)
+
+    def test_reasoning_is_logged_but_charged_only_as_part_of_output(self):
+        # output_tokens already includes reasoning_output_tokens: 0.1M out = 75 credits.
+        self.append(self.main, record_line("resp-1", output_tokens=100_000, reasoning=40_000))
+        self.run_hook(self.payload())
+        [entry] = self.entries()
+        self.assertEqual(entry["tokens"]["reasoning"], 40_000)
+        self.assertEqual(entry["credits"], 75)
+        self.assertEqual(entry["cost_usd"], 3.0)
 
     def test_repeated_hook_records_nothing_new(self):
         self.append(self.main, record_line("resp-1", input_tokens=1_000_000))
