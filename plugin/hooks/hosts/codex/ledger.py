@@ -272,8 +272,11 @@ def _record_session(state, session_id, main, project, wait_for=None, hook_agent=
         agent_id = last.agent_id
         a_type = None
         if agent_id:
-            a_type = types.get(agent_id) or (hook_agent[1] if agent_id == hook_agent[0] else None)
-            sess["agents"][agent_id]["agent_type"] = a_type
+            agent = sess["agents"][agent_id]
+            # Later hooks may not know the type; keep the one already stored.
+            a_type = (types.get(agent_id) or (hook_agent[1] if agent_id == hook_agent[0] else None)
+                      or agent.get("agent_type"))
+            agent["agent_type"] = a_type
         entries.append({
             "ts":         format_ts(last.ts),
             "session_id": session_id,

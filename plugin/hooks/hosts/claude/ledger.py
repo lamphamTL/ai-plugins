@@ -368,9 +368,13 @@ def _record_session(state: dict, stdin_data: dict, project: str, wait: bool):
         agent_id = last.agent_id
         agent_type = None
         if agent_id:
-            agent_type = metas.get(agent_id, {}).get("agentType") or (
-                stdin_data.get("agent_type") if agent_id == stdin_data.get("agent_id") else None)
-            sess["agents"][agent_id]["agent_type"] = agent_type
+            agent = sess["agents"][agent_id]
+            # Later hooks may not know the type; keep the one already stored.
+            agent_type = (metas.get(agent_id, {}).get("agentType")
+                          or (stdin_data.get("agent_type")
+                              if agent_id == stdin_data.get("agent_id") else None)
+                          or agent.get("agent_type"))
+            agent["agent_type"] = agent_type
         entries.append({
             "ts":         _format_ts(last.ts),
             "session_id": session_id,

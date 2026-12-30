@@ -229,6 +229,21 @@ class MainThreadTests(CodexHarness):
 
 
 class SubAgentTests(CodexHarness):
+    def test_agent_type_from_subagent_stop_is_kept_by_later_hooks(self):
+        # The thread's own meta names no type; only its SubagentStop does.
+        agent = "01a30000-0000-7000-8000-0000000000a2"
+        self.append(self.rollout(agent), meta_line(agent),
+                    record_line("resp-a1", thread_id=agent, output_tokens=100_000))
+        self.run_hook(self.subagent_payload(agent))
+        self.append(self.rollout(agent),
+                    record_line("resp-a2", thread_id=agent, output_tokens=100_000,
+                                ts="2026-12-30T10:01:00.000Z"))
+        self.run_hook(self.payload())
+
+        self.assertEqual([e["agent_type"] for e in self.entries()], ["default", "default"])
+        self.assertEqual(self.state()["sessions"][SESSION]["agents"][agent]["agent_type"],
+                         "default")
+
     def test_main_sub_agent_and_auto_review_recorded_once_each(self):
         agent, guard = "01a30000-0000-7000-8000-0000000000a1", "01a30000-0000-7000-8000-0000000000b1"
         self.append(self.main, record_line("resp-main", input_tokens=1_000_000))

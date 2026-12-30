@@ -337,6 +337,19 @@ class SubAgentTests(LedgerHarness):
         self.assertEqual(len(self.entries()), 2)
         self.assertEqual(self.session_file()["agents"][0]["status"], "finished")
 
+    def test_agent_type_from_subagent_stop_is_kept_by_later_hooks(self):
+        # No .meta.json: only the agent's own SubagentStop names its type.
+        self.append(self.main, user_line("p1"))
+        self.append(self.agent_path("ag1"), user_line("p1"),
+                    assistant_line("sub-1", output_tokens=1000))
+        self.run_hook(self.subagent_payload("ag1", agent_type="Plan"))
+        self.append(self.agent_path("ag1"),
+                    assistant_line("sub-2", ts="2026-12-30T10:01:00.000Z", output_tokens=1000))
+        self.run_hook(self.payload())
+
+        self.assertEqual([e["agent_type"] for e in self.entries()], ["Plan", "Plan"])
+        self.assertEqual(self.session_file()["agents"][0]["agent_type"], "Plan")
+
     def test_subagent_stop_uses_agent_transcript_path_from_payload(self):
         # A transcript outside the session folder is found only through the payload.
         elsewhere = self.home / "elsewhere" / "agent-ag2.jsonl"
