@@ -8,7 +8,7 @@ One plugin source shared by two installers: Claude Code reads `.claude-plugin/pl
 plugin/
 ├── .claude-plugin/plugin.json    # claude-assistant
 ├── .codex-plugin/plugin.json     # codex-assistant
-├── skills/                       # Claude-only skills (e.g. statusLine-wizard)
+├── skills/                       # Claude-only skills (statusLine-wizard, spend)
 └── hooks/
     ├── claude.json               # Claude events, ${CLAUDE_PLUGIN_ROOT}
     ├── codex.json                # Codex events, ${PLUGIN_ROOT}
@@ -46,8 +46,10 @@ Rates per model: see `hooks/hosts/claude/model_pricing.py` (USD/million) and `ho
 **Config:** `statusLine` in `~/.claude/settings.json`
 
 ```text
-[claude-sonnet-4-6] in:37(330529) out:4278 cache(r/w):293471/31058 ctx:0% cost:$0.2687
+[Sonnet 4.6] sid:<uuid> in:37(330529) out:4278 cache(r/w):293471/31058 hit:88% ctx:33%(330.5K) prompt $1.52 session $12.37 (including 2 agents $1.10)
 ```
+
+Spend comes from the session file (`~/.claude/token-usage/sessions/<session_id>.json`). `prompt` is the main thread's spend for the last prompt, `session` is the session's running spend, and the agent part appears only once sub-agent spend has been recorded. A session with no session file yet shows no spend segment.
 
 Wire via the bundled skill (idempotent):
 
@@ -57,7 +59,29 @@ Wire via the bundled skill (idempotent):
 
 Re-run after every plugin version bump — `settings.json` hardcodes the cached version path. `/statusLine-wizard status` reports state; `/statusLine-wizard uninstall` removes it. Source: `skills/statusLine-wizard/`.
 
-### 3. Compaction Analysis
+### 3. Spend Breakdown
+
+**Availability**: Claude only
+
+**Skill:** `skills/spend/` (`spend.py` reads `~/.claude/token-usage/sessions/<session_id>.json`)
+
+```
+/claude-assistant:spend
+```
+
+```text
+Session 3f2a… (ai-plugins)
+Last prompt  $1.52
+Main thread  $11.27
+Agents (2)   $1.10
+  Explore          find files       claude-sonnet-4-6  finished  $0.60
+  general-purpose  write the tests  claude-opus-4-5    running   $0.50 so far
+Session      $12.37
+```
+
+Last prompt spend never includes sub-agents. A running agent shows only the spend recorded so far (`so far`). The session comes from `${CLAUDE_SESSION_ID}`; without it, the most recently updated session file for the current project is used. No per-prompt history.
+
+### 4. Compaction Analysis
 
 **Availability**: Claude only
 
@@ -66,7 +90,7 @@ Re-run after every plugin version bump — `settings.json` hardcodes the cached 
 
 Snapshots context before compaction, computes delta on next `Stop` via `~/.claude/compaction/*.json`.
 
-### 4. Prompt Dispatch
+### 5. Prompt Dispatch
 
 **Availability**: Claude + Codex
 
@@ -91,7 +115,7 @@ Config search order (project first):
 
 Rules match top-to-bottom; first wins. Matched prompt available as `INTENT_PROMPT` env var.
 
-### 5. Cache Hit Alert
+### 6. Cache Hit Alert
 
 **Availability**: Claude + Codex
 

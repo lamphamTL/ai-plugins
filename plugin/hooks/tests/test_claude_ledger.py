@@ -230,13 +230,6 @@ class PromptTests(LedgerHarness):
         self.assertEqual(s["agent_count"], 0)
         self.assertEqual(s["agents"], [])
 
-    def test_last_turn_file_still_written_for_the_status_line(self):
-        self.append(self.main, user_line("p1"), assistant_line("msg-1", output_tokens=1000))
-        self.run_hook(self.payload())
-        last_turn = json.loads((self.usage_dir / "last-turn.json").read_text())
-        self.assertEqual(last_turn["session_id"], SESSION)
-        self.assertEqual(last_turn["cost_usd"], 0.015)
-
 
 class SubAgentTests(LedgerHarness):
     def test_stop_also_records_sub_agent_messages_so_far(self):
