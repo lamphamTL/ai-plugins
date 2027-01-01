@@ -46,10 +46,12 @@ Rates per model: see `hooks/hosts/claude/model_pricing.py` (USD/million) and `ho
 **Config:** `statusLine` in `~/.claude/settings.json`
 
 ```text
-[Sonnet 4.6] sid:<uuid> in:37(330529) out:4278 cache(r/w):293471/31058 hit:88% ctx:33%(330.5K) prompt $1.52 session $12.37 (including 2 agents $1.10)
+[Sonnet 4.6] sid:<uuid> in:37(330529) out:4278 cache(r/w):293471/31058 hit:90% ctx:33%(330.5K) prompt $1.52 session $12.37 (including 2 agents $1.10)
 ```
 
 Spend comes from the session file (`~/.claude/token-usage/sessions/<session_id>.json`). `prompt` is the main thread's spend for the last prompt, `session` is the session's running spend, and the agent part appears only once sub-agent spend has been recorded. A session with no session file yet shows no spend segment.
+
+`cache(r/w)` and `hit` are the last prompt's main-thread cache reads and writes and its prompt cache hit, the same rate the [Cache Hit Alert](#6-cache-hit-alert) uses. They update when the prompt's hooks record, not on every request. `hit` is green at 90% or more, yellow from 50% and red below; `–` means the prompt was skipped (see the alert's gates) or the session file doesn't have the numbers yet. `in`, `out` and `ctx` are still the latest request's.
 
 Wire via the bundled skill (idempotent):
 
@@ -136,20 +138,23 @@ Rules match top-to-bottom; first wins. Matched prompt available as `INTENT_PROMP
 
 Fires macOS notification when prompt-cache reuse drops below 90% — leading indicator of context/edit changes about to spike cost-per-event.
 
-Cache hit rate per turn:
+Prompt cache hit: the main thread's requests for one prompt, added up across every hook that recorded them (a sub-agent finishing mid-prompt doesn't split it). Sub-agent requests are left out.
 
 ```
-Claude: cache_read / (input + cache_read + cache_write)
+Claude: cache_read / (input + cache_read + cache_write_5m + cache_write_1h)
 Codex:  cached_input / (fresh_input + cached_input)
 ```
+
+The tracker stores it in the session file as `prompt_cache_hit_pct`, next to the prompt's `prompt_tokens`.
 
 Alert via `osascript display notification` with the Submarine sound.
 
 **Gates** (suppress noise):
-- prior turn had cache activity — skip the first turn
-- turn input ≥ 1000 tokens — skip trivial turns
+- the main thread's `Stop` only — never `SubagentStop`, `Interrupt` or `SessionStart` (which only records leftovers from earlier prompts)
+- the session had main-thread spend before the prompt — skip the first prompt
+- prompt input ≥ 1000 tokens — skip trivial prompts
 - hit < 90%
 
-Claude statusline also shows live `hit:<pct>%` (green ≥80%, yellow ≥50%, red below).
+The Claude status line shows the same rate as `hit:<pct>%`.
 
 > **macOS permission:** banners appear only if **System Settings → Notifications → Script Editor → Alert style** is set to `Banners` or `Alerts`. Otherwise sound plays but message routes silently into Notification Center.

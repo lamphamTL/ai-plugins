@@ -17,10 +17,12 @@ STATUSLINE = Path(__file__).resolve().parents[1] / "scripts" / "statusline.py"
 SESSION = "sess-1"
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
 
+# No prompt cache numbers: the session has no file, or one from before they were stored.
 PREFIX = (
-    "[Sonnet 4.6] sid:sess-1 in:10(1010) out:20 cache(r/w):900/100 "
-    "hit:89% ctx:42%(1.0K)"
+    "[Sonnet 4.6] sid:sess-1 in:10(1010) out:20 cache(r/w):– "
+    "hit:– ctx:42%(1.0K)"
 )
+PROMPT_TOKENS = {"input": 500, "cache_read": 90_000, "cache_write": 9_500}
 
 
 class StatusLineTests(unittest.TestCase):
@@ -47,7 +49,7 @@ class StatusLineTests(unittest.TestCase):
         }
         (self.sessions_dir / f"{session_id}.json").write_text(json.dumps(doc))
 
-    def render(self, session_id=SESSION):
+    def render(self, session_id=SESSION, raw=False):
         payload = {
             "session_id": session_id,
             "model": {"display_name": "Sonnet 4.6"},
@@ -69,7 +71,7 @@ class StatusLineTests(unittest.TestCase):
             env={**os.environ, "HOME": str(self.home)},
             check=True,
         )
-        return ANSI.sub("", result.stdout)
+        return result.stdout if raw else ANSI.sub("", result.stdout)
 
     def test_shows_prompt_session_and_agent_spend(self):
         self.write_session_file(prompt_spend=1.52, main_spend=11.27, session_spend=12.37,
@@ -97,6 +99,31 @@ class StatusLineTests(unittest.TestCase):
     def test_ignores_other_sessions_files(self):
         self.write_session_file(session_id="other", prompt_spend=9, session_spend=99)
         self.assertEqual(self.render(), PREFIX + "\n")
+
+    # --- prompt cache hit ---------------------------------------------------
+
+    def cache_part(self):
+        line = self.render()
+        return line[line.index("cache(r/w)"):line.index(" ctx:")]
+
+    def test_shows_the_prompt_cache_hit_the_tracker_stored(self):
+        self.write_session_file(prompt_tokens=PROMPT_TOKENS, prompt_cache_hit_pct=90)
+        self.assertEqual(self.cache_part(), "cache(r/w):90000/9500 hit:90%")
+
+    def test_shows_a_dash_for_a_prompt_the_tracker_skipped(self):
+        self.write_session_file(prompt_tokens=PROMPT_TOKENS, prompt_cache_hit_pct=None)
+        self.assertEqual(self.cache_part(), "cache(r/w):90000/9500 hit:–")
+
+    def test_works_the_hit_out_from_prompt_tokens_when_no_rate_is_stored(self):
+        self.write_session_file(prompt_tokens=PROMPT_TOKENS)
+        self.assertEqual(self.cache_part(), "cache(r/w):90000/9500 hit:90%")
+
+    def test_hit_is_green_only_at_the_notification_threshold(self):
+        green, yellow = "\033[32m", "\033[33m"
+        self.write_session_file(prompt_tokens=PROMPT_TOKENS, prompt_cache_hit_pct=90)
+        self.assertIn(f"{green}90%", self.render(raw=True))
+        self.write_session_file(prompt_tokens=PROMPT_TOKENS, prompt_cache_hit_pct=89)
+        self.assertIn(f"{yellow}89%", self.render(raw=True))
 
 
 if __name__ == "__main__":

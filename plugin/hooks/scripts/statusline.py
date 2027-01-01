@@ -11,13 +11,11 @@ model     = model_raw if isinstance(model_raw, str) else (model_raw.get("display
 cw      = (data.get("context_window") or {}).get("current_usage") or {}
 in_tok  = cw.get("input_tokens", 0)
 out_tok = cw.get("output_tokens", 0)
-cache_r = cw.get("cache_read_input_tokens", 0)
-cache_w = cw.get("cache_creation_input_tokens", 0)
 ctx_pct_raw = float((data.get("context_window") or {}).get("used_percentage") or 0)
 ctx_pct = int(round(ctx_pct_raw))
 
-total_in = in_tok + cache_r + cache_w
-hit_pct  = int(cache_r * 100 / total_in) if total_in else 0
+total_in = (in_tok + cw.get("cache_read_input_tokens", 0)
+            + cw.get("cache_creation_input_tokens", 0))
 
 session_id = data.get("session_id") or ""
 
@@ -31,6 +29,26 @@ if session_id:
     except Exception:
         spend = None
 
+
+def prompt_cache(spend):
+    """(cache_read, cache_write, hit %) for the last prompt's main thread.
+
+    The hit % is the one the low-cache notification uses; None means the
+    tracker skipped the prompt (first of the session, or too small). Session
+    files written before the tracker stored it fall back to the token counts.
+    """
+    tokens = (spend or {}).get("prompt_tokens")
+    if not isinstance(tokens, dict):
+        return None, None, None
+    read, write = tokens.get("cache_read", 0), tokens.get("cache_write", 0)
+    if "prompt_cache_hit_pct" in spend:
+        return read, write, spend["prompt_cache_hit_pct"]
+    total = tokens.get("input", 0) + read + write
+    return read, write, (int(read * 100 / total) if total else None)
+
+
+cache_r, cache_w, hit_pct = prompt_cache(spend)
+
 RESET   = "\033[0m"
 BOLD    = "\033[1m"
 WHITE   = "\033[37m"
@@ -42,7 +60,12 @@ RED     = "\033[31m"
 BLUE    = "\033[34m"
 
 ctx_color  = RED if ctx_pct >= 80 else (YELLOW if ctx_pct >= 50 else GREEN)
-hit_color  = GREEN if hit_pct >= 80 else (YELLOW if hit_pct >= 50 else RED)
+if hit_pct is None:
+    hit_text = f"{WHITE}–{RESET}"
+else:
+    hit_color = GREEN if hit_pct >= 90 else (YELLOW if hit_pct >= 50 else RED)
+    hit_text = f"{hit_color}{hit_pct}%{RESET}"
+cache_text = "–" if cache_r is None else f"{cache_r}/{cache_w}"
 
 spend_info = ""
 if spend is not None:
@@ -90,8 +113,8 @@ sys.stdout.write(
     f"{GREEN}sid{RESET}:{WHITE}{sid}{RESET} "
     f"{BLUE}in{RESET}:{WHITE}{in_tok}{RESET}({WHITE}{total_in}{RESET}) "
     f"{MAGENTA}out{RESET}:{WHITE}{out_tok}{RESET} "
-    f"{CYAN}cache(r/w){RESET}:{WHITE}{cache_r}/{cache_w}{RESET} "
-    f"{CYAN}hit{RESET}:{hit_color}{hit_pct}%{RESET} "
+    f"{CYAN}cache(r/w){RESET}:{WHITE}{cache_text}{RESET} "
+    f"{CYAN}hit{RESET}:{hit_text} "
     f"{ctx_color}ctx{RESET}:{WHITE}{ctx_pct}%{RESET}({WHITE}{fmt_tok(total_in)}{RESET})"
     f"{spend_info}"
     f"{compact_info}\n"

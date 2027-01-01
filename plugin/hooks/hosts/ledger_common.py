@@ -2,7 +2,9 @@
 
 Both hosts record each API message once, under an exclusive lock, and keep
 per-session running totals. A message only needs `agent_id` (None for the
-main thread), `model`, `ts`, `prompt_id` and `cost`.
+main thread), `model`, `ts`, `prompt_id`, `cost` and `cache_tokens` (its
+input split into `input`, `cache_read` and `cache_write`; each host decides
+how its usage maps onto those).
 See docs/adr/adr-spend-recording.md.
 """
 import fcntl
@@ -122,18 +124,44 @@ def write_json_atomic(path: Path, doc) -> None:
     os.replace(tmp, path)
 
 
+CACHE_FIELDS = ("input", "cache_read", "cache_write")
+# A prompt with less input than this is too small for its hit rate to mean much.
+MIN_PROMPT_INPUT = 1000
+
+
 def apply(sess: dict, m) -> None:
     """Add one message to the session's running totals."""
     cost = m.cost
     if m.agent_id is None:
-        sess["main_spend"] += cost
         if m.prompt_id != sess["prompt_id"]:
             sess["prompt_id"], sess["prompt_spend"] = m.prompt_id, 0.0
+            sess["prompt_tokens"] = dict.fromkeys(CACHE_FIELDS, 0)
+            # The session's first prompt has nothing cached yet to read back.
+            sess["prompt_after_cache"] = sess["main_spend"] > 0
+        sess["main_spend"] += cost
         sess["prompt_spend"] += cost
+        prompt_tokens = sess.setdefault("prompt_tokens", dict.fromkeys(CACHE_FIELDS, 0))
+        for k, v in m.cache_tokens.items():
+            prompt_tokens[k] += v
         return
     agent = sess["agents"].setdefault(m.agent_id, {"spend": 0.0})
     agent["spend"] += cost
     agent["model"] = m.model
+
+
+def prompt_cache_hit_pct(sess: dict):
+    """The last prompt's main-thread cache hit, or None when it would mislead.
+
+    None for the session's first prompt, and for a prompt whose input is under
+    MIN_PROMPT_INPUT tokens.
+    """
+    tokens = sess.get("prompt_tokens")
+    if not tokens or not sess.get("prompt_after_cache"):
+        return None
+    total_in = sum(tokens[k] for k in CACHE_FIELDS)
+    if total_in < MIN_PROMPT_INPUT:
+        return None
+    return int(tokens["cache_read"] * 100 / total_in)
 
 
 def totals(sess: dict) -> dict:
@@ -185,6 +213,8 @@ def write_session_file(sessions_dir: Path, session_id: str, sess: dict) -> None:
         "updated":      now_iso(),
         "prompt_id":    sess["prompt_id"],
         "prompt_spend": round(sess["prompt_spend"], 6),
+        "prompt_tokens": sess.get("prompt_tokens") or dict.fromkeys(CACHE_FIELDS, 0),
+        "prompt_cache_hit_pct": prompt_cache_hit_pct(sess),
         "main_spend":   round(sess["main_spend"], 6),
         **totals(sess),
         "agents": [

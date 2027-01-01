@@ -14,8 +14,8 @@ from datetime import datetime
 from pathlib import Path
 
 from ..ledger_common import (PRUNE_AFTER, after_seen_until, apply, apply_in_order, commit, count,
-                             format_ts, locked, now_iso, prune_session_files, prune_sessions, text,
-                             write_json_atomic, write_session_file)
+                             format_ts, locked, now_iso, prompt_cache_hit_pct, prune_session_files,
+                             prune_sessions, text, write_json_atomic, write_session_file)
 from .compute_spend import compute_spend
 from .model_pricing import STATE_JSON, USAGE_DIR, USAGE_JSONL
 
@@ -62,6 +62,12 @@ class Record:
         self.ts, self.prompt_id, self.tokens = ts, prompt_id, tokens
         spend = compute_spend(model, tokens)
         self.credits, self.cost = spend["credits"], spend["cost_usd"]
+
+    @property
+    def cache_tokens(self):
+        """Input split for the cache hit rate. Codex reports no cache writes."""
+        return {"input": self.tokens["input"], "cache_read": self.tokens["cache_read"],
+                "cache_write": 0}
 
 
 def read_meta(path: Path) -> dict:
@@ -290,7 +296,7 @@ def _scan(session_id, files):
 
 def _record_session(state, session_id, main, project, wait_for=None, hook_agent=(None, None),
                     stopped=None):
-    """Record the session's unseen records. Returns (entries, main_new, prior_main).
+    """Record the session's unseen records. Returns the new log entries.
 
     `stopped` is the thread id whose `SubagentStop` fired, if any.
 
@@ -330,8 +336,6 @@ def _record_session(state, session_id, main, project, wait_for=None, hook_agent=
             if r.key not in seen and r.key not in keys:
                 keys.add(r.key)
                 new.append(r)
-    prior_main = sess["main_spend"] > 0
-
     entries = []
     seen.update(r.key for r in new)
     for g, last, running in apply_in_order(sess, new):
@@ -367,7 +371,7 @@ def _record_session(state, session_id, main, project, wait_for=None, hook_agent=
         commit(STATE_JSON, state, USAGE_JSONL, entries)
     if seen:
         write_session_file(SESSIONS_DIR, session_id, sess)
-    return entries, [r for r in new if r.agent_id is None], prior_main
+    return entries
 
 
 def _sweep(state, skip_session):
@@ -395,7 +399,7 @@ def _sweep(state, skip_session):
         main = main or _find_main(sid)
         if main and not cwd:
             cwd = read_meta(main).get("cwd")
-        entries += _record_session(state, sid, main, _derive_project(cwd or ""))[0]
+        entries += _record_session(state, sid, main, _derive_project(cwd or ""))
     state["last_sweep"] = started
     cutoff = time.time() - PRUNE_AFTER
     prune_session_files(SESSIONS_DIR, cutoff)
@@ -452,25 +456,19 @@ def record_hook(stdin_data: dict) -> dict:
 
     with locked(LOCK_FILE):
         state = _load_state()
-        entries, main_new, prior_main = _record_session(
+        entries = _record_session(
             state, session_id, main, project, wait_for,
             (stdin_data.get("agent_id"), stdin_data.get("agent_type")), stopped)
         if event == "SessionStart":
             entries += _sweep(state, session_id)
         write_json_atomic(STATE_JSON, state)
+        sess = state["sessions"].get(session_id) or {}
 
+    # Only the main thread's Stop ends a prompt; other hooks fire mid-prompt
+    # or, at SessionStart, on leftovers from a prompt that ended long ago.
+    main_stop = event == "Stop" and not stdin_data.get("agent_id")
     return {
         "entries": entries,
-        "cache_hit_pct": _cache_hit_pct(main_new, prior_main),
+        "cache_hit_pct": prompt_cache_hit_pct(sess) if main_stop else None,
         "project": project,
     }
-
-
-def _cache_hit_pct(main_new, prior_cache: bool):
-    if not main_new or not prior_cache:
-        return None
-    cache_read = sum(r.tokens["cache_read"] for r in main_new)
-    total_in = sum(r.tokens["input"] + r.tokens["cache_read"] for r in main_new)
-    if total_in < 1000:
-        return None
-    return int(cache_read * 100 / total_in)

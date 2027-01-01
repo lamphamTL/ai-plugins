@@ -261,6 +261,92 @@ class PromptTests(LedgerHarness):
         self.assertEqual(self.session_file()["prompt_spend"], 0.02)
 
 
+class PromptCacheHitTests(LedgerHarness):
+    """The main thread's cache hit over a whole prompt, and when it notifies."""
+
+    def setUp(self):
+        super().setUp()
+        # A stand-in `osascript` that logs its arguments instead of notifying.
+        self.bin_dir = self.home / "bin"
+        self.bin_dir.mkdir()
+        self.notify_log = self.home / "notifications.log"
+        fake = self.bin_dir / "osascript"
+        fake.write_text(f'#!/bin/sh\necho "$@" >> "{self.notify_log}"\n')
+        fake.chmod(0o755)
+
+    def env(self):
+        env = {**super().env(), "PATH": f"{self.bin_dir}:{os.environ.get('PATH', '')}"}
+        env.pop("TOKEN_USAGE_NO_NOTIFY")
+        return env
+
+    def notifications(self, expect=0):
+        # The notification is spawned without waiting; give it a moment to land.
+        deadline = time.time() + (5 if expect else 0.5)
+        while time.time() < deadline:
+            lines = self.notify_log.read_text().splitlines() if self.notify_log.exists() else []
+            if len(lines) >= expect and expect:
+                return lines
+            time.sleep(0.05)
+        return self.notify_log.read_text().splitlines() if self.notify_log.exists() else []
+
+    def first_prompt(self):
+        self.append(self.main, user_line("p1"),
+                    assistant_line("msg-1", input_tokens=500, cache_1h=9500, output_tokens=100))
+        self.run_hook(self.payload())
+
+    def test_first_prompt_has_no_hit_rate_and_does_not_notify(self):
+        self.first_prompt()
+        s = self.session_file()
+        self.assertEqual(s["prompt_tokens"], {"input": 500, "cache_read": 0, "cache_write": 9500})
+        self.assertIsNone(s["prompt_cache_hit_pct"])
+        self.assertEqual(self.notifications(), [])
+
+    def test_hit_rate_covers_the_whole_prompt_across_a_mid_prompt_sub_agent_stop(self):
+        self.first_prompt()
+        self.write_meta("ag1", finished=True)
+        self.append(self.main, user_line("p2", ts="2026-12-30T11:00:00.000Z"),
+                    assistant_line("msg-2", ts="2026-12-30T11:00:05.000Z",
+                                   cache_read=10_000, cache_5m=10_000))
+        self.append(self.agent_path("ag1"), user_line("p2", ts="2026-12-30T11:00:06.000Z"),
+                    assistant_line("sub-1", ts="2026-12-30T11:00:07.000Z", input_tokens=50_000))
+        self.run_hook(self.subagent_payload("ag1"))
+        self.append(self.main, assistant_line("msg-3", ts="2026-12-30T11:00:09.000Z",
+                                              cache_read=20_000))
+        self.run_hook(self.payload())
+
+        s = self.session_file()
+        # Sub-agent input is left out; both main-thread requests count.
+        self.assertEqual(s["prompt_tokens"], {"input": 0, "cache_read": 30_000, "cache_write": 10_000})
+        self.assertEqual(s["prompt_cache_hit_pct"], 75)
+
+    def test_low_hit_notifies_once_on_the_main_thread_stop_only(self):
+        self.first_prompt()
+        self.write_meta("ag1", finished=True)
+        self.append(self.main, user_line("p2", ts="2026-12-30T11:00:00.000Z"),
+                    assistant_line("msg-2", ts="2026-12-30T11:00:05.000Z",
+                                   cache_read=5_000, cache_5m=5_000))
+        self.append(self.agent_path("ag1"), user_line("p2", ts="2026-12-30T11:00:06.000Z"),
+                    assistant_line("sub-1", ts="2026-12-30T11:00:07.000Z", input_tokens=5_000))
+        self.run_hook(self.subagent_payload("ag1"))
+        self.assertEqual(self.notifications(), [])
+
+        self.run_hook(self.payload())
+        [note] = self.notifications(expect=1)
+        self.assertIn("Cache hit 50% in myproj", note)
+
+        self.run_hook(self.payload("SessionStart"))
+        self.assertEqual(len(self.notifications(expect=1)), 1)
+
+    def test_small_prompt_has_no_hit_rate(self):
+        self.first_prompt()
+        self.append(self.main, user_line("p2", ts="2026-12-30T11:00:00.000Z"),
+                    assistant_line("msg-2", ts="2026-12-30T11:00:05.000Z",
+                                   input_tokens=10, cache_read=500))
+        self.run_hook(self.payload())
+        self.assertIsNone(self.session_file()["prompt_cache_hit_pct"])
+        self.assertEqual(self.notifications(), [])
+
+
 class SubAgentTests(LedgerHarness):
     def test_stop_also_records_sub_agent_messages_so_far(self):
         self.write_meta("ag1", agent_type="Explore", description="find files")

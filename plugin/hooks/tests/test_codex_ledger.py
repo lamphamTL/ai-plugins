@@ -368,6 +368,8 @@ class SessionFileTests(CodexHarness):
             "project": "myproj",
             "prompt_id": "turn-1",
             "prompt_spend": 5.0,
+            "prompt_tokens": {"input": 1_000_000, "cache_read": 0, "cache_write": 0},
+            "prompt_cache_hit_pct": None,  # the session's first prompt
             "main_spend": 5.0,
             "session_spend": 9.75,
             "agents_spend": 4.75,
@@ -379,6 +381,21 @@ class SessionFileTests(CodexHarness):
                  "model": "codex-auto-review", "status": "running", "spend": 1.75},
             ],
         })
+
+    def test_prompt_cache_hit_adds_up_the_main_thread_over_the_prompt(self):
+        self.append(self.main, record_line("resp-1", input_tokens=10_000))
+        self.run_hook(self.payload())
+        self.append(self.main, turn_context_line("turn-2", ts="2026-12-30T11:00:00.000Z"),
+                    record_line("resp-2", turn_id="turn-2", ts="2026-12-30T11:00:05.000Z",
+                                input_tokens=10_000, cached=9_000),
+                    record_line("resp-3", turn_id="turn-2", ts="2026-12-30T11:00:09.000Z",
+                                input_tokens=10_000, cached=5_000))
+        self.run_hook(self.payload(turn_id="turn-2"))
+
+        s = self.session_file()
+        self.assertEqual(s["prompt_id"], "turn-2")
+        self.assertEqual(s["prompt_tokens"], {"input": 6_000, "cache_read": 14_000, "cache_write": 0})
+        self.assertEqual(s["prompt_cache_hit_pct"], 70)
 
     def statuses(self):
         return {a["agent_id"]: a["status"] for a in self.session_file()["agents"]}
