@@ -15,6 +15,7 @@ from ..ledger_common import PRUNE_AFTER
 from ..ledger_common import after_seen_until as _after_seen_until
 from ..ledger_common import apply as _apply
 from ..ledger_common import parse_ts as _parse_ts
+from ..ledger_common import prompt_cache_hit_pct as _prompt_cache_hit_pct
 from ..ledger_common import prune_sessions as _prune_sessions
 from ..ledger_common import apply_in_order as _apply_in_order
 from ..ledger_common import commit as _commit
@@ -101,6 +102,13 @@ class Message:
     @property
     def cost(self):
         return compute_spend(self.model, self.tokens)["cost_usd"]
+
+    @property
+    def cache_tokens(self):
+        """Input split for the cache hit rate: both cache write TTLs count as writes."""
+        t = self.tokens
+        return {"input": t["input"], "cache_read": t["cache_read"],
+                "cache_write": t["cache_write_5m"] + t["cache_write_1h"]}
 
 
 def _starts_prompt(line: dict) -> bool:
@@ -338,15 +346,18 @@ def record_hook(stdin_data: dict) -> dict:
     with _locked():
         state = _load_state()
         # Nothing is pending at session start, so don't wait for a flush.
-        entries, main_new, prior_main_cache = _record_session(
-            state, stdin_data, project, wait=event != "SessionStart")
+        entries = _record_session(state, stdin_data, project, wait=event != "SessionStart")
         if event == "SessionStart":
             entries += _sweep(state, skip=session_id)
         _save_state(state)
+        sess = state["sessions"].get(session_id) or {}
 
+    # Only the main thread's Stop ends a prompt; other hooks fire mid-prompt
+    # or, at SessionStart, on leftovers from a prompt that ended long ago.
+    main_stop = event in (None, "Stop") and not stdin_data.get("agent_id")
     return {
         "entries": entries,
-        "cache_hit_pct": _cache_hit_pct(main_new, prior_main_cache),
+        "cache_hit_pct": _prompt_cache_hit_pct(sess) if main_stop else None,
         "project": project,
     }
 
@@ -389,8 +400,6 @@ def _record_session(state: dict, stdin_data: dict, project: str, wait: bool):
             if m.key not in seen and m.key not in keys:
                 keys.add(m.key)
                 new.append(m)
-    prior_main_cache = sess["main_spend"] > 0
-
     entries = []
     seen.update(m.key for m in new)
     for group, last, running in _apply_in_order(sess, new):
@@ -419,7 +428,7 @@ def _record_session(state: dict, stdin_data: dict, project: str, wait: bool):
         })
 
     if not seen and until is None:
-        return [], [], prior_main_cache
+        return []
 
     sess["seen"] = sorted(seen)
     sess["project"] = project
@@ -435,9 +444,7 @@ def _record_session(state: dict, stdin_data: dict, project: str, wait: bool):
 
     _commit(STATE_JSON, state, USAGE_JSONL, entries)
     write_session_file(SESSIONS_DIR, session_id, sess)
-
-    main_new = [m for m in new if m.agent_id is None]
-    return entries, main_new, prior_main_cache
+    return entries
 
 
 # --- sweep -------------------------------------------------------------------
@@ -484,7 +491,7 @@ def _sweep(state: dict, skip: str) -> list:
         sess = state["sessions"].get(session_id) or {}
         project = sess.get("project") or _derive_project(_transcript_cwd(main))
         payload = {"session_id": session_id, "transcript_path": str(main)}
-        entries += _record_session(state, payload, project, wait=False)[0]
+        entries += _record_session(state, payload, project, wait=False)
     # Files changed during this sweep are rescanned next time; dedup makes that safe.
     state["last_sweep"] = started
     prune_session_files(SESSIONS_DIR, started - PRUNE_AFTER)
@@ -528,14 +535,3 @@ def _sweep_epoch(value, default: float) -> float:
         except ValueError:
             pass
     return default
-
-
-def _cache_hit_pct(main_new, prior_cache: bool):
-    if not main_new or not prior_cache:
-        return None
-    cache_read = sum(m.tokens["cache_read"] for m in main_new)
-    total_in = sum(m.tokens["input"] + m.tokens["cache_read"] + m.tokens["cache_write_5m"]
-                   + m.tokens["cache_write_1h"] for m in main_new)
-    if total_in < 1000:
-        return None
-    return int(cache_read * 100 / total_in)

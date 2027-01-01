@@ -20,6 +20,10 @@ _Avoid_: Agent cost
 The main thread's cost for one prompt. It never includes sub-agent spend, even for sub-agents that prompt started.
 _Avoid_: Turn cost, last-turn cost
 
+**Prompt cache hit**:
+The share of the main thread's input tokens for one prompt that were read from prompt cache rather than sent fresh or written to it.
+_Avoid_: Turn hit, hit rate, last-call hit
+
 **Session spend**:
 The running cost of a whole session: every prompt spend and every sub-agent spend found in its transcripts. Requests that never appear in a transcript (about 6% more in Claude Code) are not counted.
 _Avoid_: Session total, total cost

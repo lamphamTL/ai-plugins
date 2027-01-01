@@ -53,6 +53,8 @@ Session file:
   "updated": "2026-05-07T10:00:00Z",
   "prompt_id": "uuid",
   "prompt_spend": 1.52,
+  "prompt_tokens": { "input": 37, "cache_read": 293471, "cache_write": 31058 },
+  "prompt_cache_hit_pct": 90,
   "main_spend": 11.27,
   "session_spend": 12.37,
   "agents_spend": 1.1,
@@ -64,7 +66,7 @@ Session file:
 }
 ```
 
-`prompt_spend` is the main thread's spend for the last prompt and never includes sub-agent spend. Agent `status` is `running` or `finished` (from the sub-agent's `.meta.json`, or its `SubagentStop`).
+`prompt_spend` is the main thread's spend for the last prompt and never includes sub-agent spend. `prompt_tokens` is that prompt's main-thread input split for the cache hit rate (`cache_write` is both TTLs; always 0 for Codex), and `prompt_cache_hit_pct` is `cache_read` over all three, as an integer percent, or `null` for the session's first prompt and for prompts under 1000 input tokens. The low-cache-hit notification and the status line both use it. Agent `status` is `running` or `finished` (from the sub-agent's `.meta.json`, or its `SubagentStop`).
 
 ### Codex
 
